@@ -544,32 +544,83 @@ def invoice_pdf(title, subtitle, meta, bill_to, kind, colour, cols, rows, totals
 
 
 def sof_pdf(client, service, contacts, custom, code, company="",
-            company_address="", qr_url=""):
-    """One Service Order Form per SOF (approved in sof-format-v2.jpg):
-    top row: left logo + company name and address, right the title
-    "Service Order Form". Then meta in two columns — the client on the
-    left, the order (SOF number, date, activation date, account manager)
-    on the right — then the service block (service, details, the admin's
-    extra fields for this SOF), the contacts table, and notes. No
-    signature or approval blocks in the PDF (build 94). No amounts on
-    an SOF. The QR at the bottom left encodes qr_url and the share code
-    is printed under it; the page number sits at the bottom right, with
-    nothing in between."""
+            company_address="", qr_url="", fmt=None, commercial=None, approver=None):
+    """One Service Order Form per SOF (build 128, approved in
+    sof-pdf-preview.jpg): three pages. Page 1 is the client
+    information — the client and SOF meta in two columns, the two
+    contact tables (Client, then HRC Technologies Ltd), and the notes.
+    Page 2 is the services — the locations, Internet, GGC, FNA, Data
+    Connectivity and Others tables, each sub-heading's Technical
+    details comment under its table, and the Work order file. Page 3
+    is the commercial details — the Payment breakdown with its Total
+    row, the two VAT lines (one for the OTC, one for the MRC, each
+    shown only when its own VAT is ticked), the In Word totals in Lac
+    and Crore, and the two signature blocks after a gap: on the left
+    "FOR AND ON BEHALF OF HRC TECHNOLOGIES LTD" with the Sales
+    admin's signature (blank before approval, his signature, name,
+    designation and department once he approves), on the right "FOR
+    AND ON BEHALF OF CUSTOMER" with a blank line to sign and the
+    NAME / DESIGNATION / DATE table the account manager typed in.
+    The old single "Service" block (and the admin's extra fields in
+    `custom`, which the form no longer renders) is gone — the Services
+    page replaces it. No amounts on an SOF before the Commercial
+    Details page. The QR at the bottom left encodes qr_url and the
+    share code is printed under it; the page number sits at the bottom
+    right, with nothing in between."""
     import segno as _segno
+    from reportlab.platypus import PageBreak
     font = _fonts()
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=1.4 * cm, rightMargin=1.4 * cm,
                             topMargin=1.2 * cm, bottomMargin=1.4 * cm, title="Service Order Form")
     accent = colors.HexColor("#0F7CA6")
+    ink = colors.HexColor("#10283A")
+    muted = colors.HexColor("#506A7B")
+    light = colors.HexColor("#F3F7FA")
+    border = colors.HexColor("#D3DBE0")
     small = ParagraphStyle("cell", fontName=font["regular"], fontSize=9, leading=12)
+    small_r = ParagraphStyle("cellr", fontName=font["regular"], fontSize=9, leading=12, alignment=2)
+    small85 = ParagraphStyle("cell85", fontName=font["regular"], fontSize=8.5, leading=11)
     head = ParagraphStyle("head", fontName=font["bold"], fontSize=9, leading=12, textColor=colors.white)
+    head_r = ParagraphStyle("headr", fontName=font["bold"], fontSize=9, leading=12, textColor=colors.white, alignment=2)
+    head85 = ParagraphStyle("head85", fontName=font["bold"], fontSize=8.5, leading=11, textColor=colors.white)
     h1 = ParagraphStyle("h1", fontName=font["bold"], fontSize=18, textColor=accent, leading=22, alignment=2)
-    sub = ParagraphStyle("sub", fontName=font["regular"], fontSize=9, textColor=colors.HexColor("#506A7B"), leading=12, alignment=2)
-    h2 = ParagraphStyle("h2", fontName=font["bold"], fontSize=11, textColor=colors.HexColor("#10283A"), leading=14, spaceBefore=10)
-    meta_s = ParagraphStyle("meta", fontName=font["regular"], fontSize=9, textColor=colors.HexColor("#506A7B"), leading=12)
-    meta_b = ParagraphStyle("metab", fontName=font["bold"], fontSize=10, textColor=colors.HexColor("#10283A"), leading=13)
+    sub = ParagraphStyle("sub", fontName=font["regular"], fontSize=9, textColor=muted, leading=12, alignment=2)
+    h2 = ParagraphStyle("h2", fontName=font["bold"], fontSize=11, textColor=ink, leading=14, spaceBefore=10, spaceAfter=4)
+    h3 = ParagraphStyle("h3", fontName=font["bold"], fontSize=10, textColor=ink, leading=13, spaceBefore=8, spaceAfter=4)
+    meta_s = ParagraphStyle("meta", fontName=font["regular"], fontSize=9, textColor=muted, leading=12)
+    meta_b = ParagraphStyle("metab", fontName=font["bold"], fontSize=10, textColor=ink, leading=13)
+    comment_s = ParagraphStyle("comment", fontName=font["regular"], fontSize=8.5, textColor=muted, leading=11, spaceBefore=3)
+    page_line = ParagraphStyle("pageline", fontName=font["regular"], fontSize=9, textColor=muted, leading=12, spaceAfter=6)
     story = []
     usable = A4[0] - 2.8 * cm
+
+    def _p(text, style=small):
+        return Paragraph(_pdf_text(text), style)
+
+    def _section(header_cells, rows, widths, align_right=(), cell_style=None, head_style=None, pad=4):
+        """A header row (accent) + data rows in one table, zebra rows, grid."""
+        cs = cell_style or small
+        hs = head_style or head
+        data = [[Paragraph(_pdf_text(c), hs) for c in header_cells]]
+        for r in rows:
+            data.append([Paragraph(_pdf_text(c), small_r if i in align_right else cs)
+                         for i, c in enumerate(r)])
+        t = Table(data, colWidths=widths, repeatRows=1)
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), accent),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, light]),
+            ("GRID", (0, 0), (-1, -1), 0.4, border),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), pad), ("RIGHTPADDING", (0, 0), (-1, -1), pad),
+            ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+        return t
+
+    def _meta(label, value, bold=False):
+        st = meta_b if bold else meta_s
+        return [Paragraph(f"<font color='#506A7B'>{_pdf_text(label)} -</font> {_pdf_text(value)}", st)]
+
+    # ---- header (logo + company left, title right), on the first page ----
     logo = custom_logo_path() or os.path.join(current_app.static_folder, "logo.png")
     _comp = Paragraph(f"<b>{_pdf_text(company)}</b><br/>"
                       f"<font size='8.5' color='#506A7B'>{_pdf_text(company_address)}</font>",
@@ -587,29 +638,41 @@ def sof_pdf(client, service, contacts, custom, code, company="",
                      colWidths=[7 * cm],
                      style=[("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                             ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)])
-    story.append(Table([[ _left_t, _right_t]], colWidths=[usable - 7 * cm, 7 * cm],
+    story.append(Table([[_left_t, _right_t]], colWidths=[usable - 7 * cm, 7 * cm],
                        style=[("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                               ("LINEBELOW", (0, 0), (-1, 0), 1.5, accent)]))
     story.append(Spacer(1, 10))
-    # meta: the client on the left, the order on the right
+
+    # ---- page 1: client information ----
+    story.append(Paragraph("Client Information", h2))
     _cl = []
     _cl.append([Paragraph(f"<font color='#506A7B'>Client -</font> <font size='10'><b>{_pdf_text(client.get('client_name') or '')}</b></font>"
                           + (f" · {_pdf_text(client.get('client_no') or '')}" if client.get('client_no') else ""), meta_s)])
     if client.get("business_type"):
-        _cl.append([Paragraph(f"<font color='#506A7B'>Business type -</font> {_pdf_text(client['business_type'])}", meta_s)])
-    if client.get("phone"):
-        _cl.append([Paragraph(f"<font color='#506A7B'>Phone -</font> {_pdf_text(client['phone'])}", meta_s)])
-    if client.get("email"):
-        _cl.append([Paragraph(f"<font color='#506A7B'>Email -</font> {_pdf_text(client['email'])}", meta_s)])
+        _cl.append(_meta("Business type", client["business_type"]))
     if client.get("address"):
-        _cl.append([Paragraph(f"<font color='#506A7B'>Address -</font> {_pdf_text(client['address'])}", meta_s)])
+        _cl.append(_meta("Address", client["address"]))
+    if client.get("phone"):
+        _cl.append(_meta("Phone", client["phone"]))
+    if client.get("email"):
+        _cl.append(_meta("Email", client["email"]))
+    if client.get("bin"):
+        _cl.append(_meta("BIN", client["bin"]))
+    if client.get("bin_address"):
+        _cl.append(_meta("BIN address", client["bin_address"]))
+    if client.get("tin"):
+        _cl.append(_meta("TIN", client["tin"]))
     _or = []
-    _or.append([Paragraph(f"<font color='#506A7B'>SOF No. -</font> <font size='10'><b>{_pdf_text(service.get('sof_number') or '')}</b></font>", meta_s)])
+    _or.append(_meta("SOF No.", service.get("sof_number") or "", bold=True))
     if service.get("created_at"):
-        _or.append([Paragraph(f"<font color='#506A7B'>Date -</font> {_pdf_text(str(service['created_at'])[:10])}", meta_s)])
-    _or.append([Paragraph(f"<font color='#506A7B'>Activation date -</font> <font size='10'><b>{_pdf_text(service.get('activation_date') or '—')}</b></font>", meta_s)])
+        _or.append(_meta("Date", str(service["created_at"])[:10]))
+    if service.get("billing_type"):
+        _or.append(_meta("Billing Mode", service["billing_type"]))
+    _or.append(_meta("Activation date", service.get("activation_date") or "—", bold=True))
+    _or.append(_meta("Commercial impact date", service.get("commercial_impact_date") or "—"))
+    _or.append(_meta("Service end date", service.get("termination_date") or "—"))
     if client.get("account_manager"):
-        _or.append([Paragraph(f"<font color='#506A7B'>Account manager -</font> {_pdf_text(client['account_manager'])}", meta_s)])
+        _or.append(_meta("Account manager", client["account_manager"]))
     _left_meta = Table(_cl, colWidths=[usable / 2],
                        style=[("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                               ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)])
@@ -618,46 +681,219 @@ def sof_pdf(client, service, contacts, custom, code, company="",
                                ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)])
     story.append(Table([[_left_meta, _right_meta]], colWidths=[usable / 2, usable / 2],
                        style=[("VALIGN", (0, 0), (-1, -1), "TOP")]))
-    story.append(Spacer(1, 6))
-    # the service itself, with the admin's extra fields for this SOF
-    story.append(Paragraph("Service", h2))
-    _svc = [[Paragraph(f"<b>{_pdf_text(service.get('service') or '')}</b>", meta_b)]]
-    if service.get("details"):
-        _svc.append([Paragraph(_pdf_text(service['details']), small)])
-    for _lab, _val in custom:
-        _svc.append([Paragraph(f"<font color='#506A7B'>{_pdf_text(_lab)} -</font> {_pdf_text(_val)}", small)])
-    story.append(Table(_svc, colWidths=[usable],
-                       style=[("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F3F7FA")),
-                              ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#D3DBE0")),
-                              ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                              ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
     if contacts:
         story.append(Paragraph("Contacts", h2))
-        _cols = ["Name", "Designation", "Phone", "Email"]
-        _data = [[Paragraph(_pdf_text(h), head) for h in _cols]]
-        for _ct in contacts:
-            _data.append([Paragraph(_pdf_text(_ct.get("name") or ""), small),
-                          Paragraph(_pdf_text(_ct.get("designation") or ""), small),
-                          Paragraph(_pdf_text(_ct.get("phone") or ""), small),
-                          Paragraph(_pdf_text(_ct.get("email") or ""), small)])
-        _t = Table(_data, colWidths=[usable / 4] * 4, repeatRows=1)
-        _t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), accent),
-                                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F3F7FA")]),
-                                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D3DBE0")),
-                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                                ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
-        story.append(_t)
+        _cw = [usable * x for x in (0.15, 0.15, 0.16, 0.14, 0.14, 0.26)]
+        for _side, _label in (("client", "Client contacts"), ("hrc", "HRC Technologies Ltd contacts")):
+            _rows = [[c.get("kind_label") or c.get("ctype") or "", c.get("name") or "",
+                      c.get("department_name") or "", c.get("designation") or "",
+                      c.get("phone") or "", c.get("email") or ""]
+                     for c in contacts if c.get("side") == _side]
+            if not _rows:
+                continue
+            story.append(Paragraph(_label, h3))
+            story.append(_section(["Type", "Name", "Department", "Designation", "Phone", "Email"],
+                                  _rows, _cw, cell_style=small85, head_style=head85, pad=3))
     if client.get("notes"):
         story.append(Paragraph("Notes", h2))
         story.append(Paragraph(_pdf_text(client["notes"]), small))
+
+    # ---- page 2: services ----
+    story.append(PageBreak())
+    story.append(Paragraph("Services", h2))
+    _svc_line = (service.get("sof_number") or "") + " · " + (client.get("client_name") or "")
+    if service.get("service_type"):
+        _svc_line += " · " + service["service_type"]
+    story.append(Paragraph(_svc_line, page_line))
+    fmt = fmt or {}
+    _loc_w = [30, 150, usable - 30 - 150 - 120, 120]
+    if fmt.get("locations"):
+        story.append(Paragraph("List of Locations to be Connected", h3))
+        story.append(_section(["SI", "Location Name", "Address", "Coordinates"],
+                              [[str(i + 1), r.get("name") or "", r.get("address") or "", r.get("coordinates") or ""]
+                               for i, r in enumerate(fmt["locations"])], _loc_w))
+    _fmt_w = [36, 200, 130, usable - 36 - 200 - 130]
+    _comments = fmt.get("comments") or {}
+
+    def _comment(key):
+        if _comments.get(key):
+            story.append(Paragraph("Technical details comment: " + _comments[key], comment_s))
+
+    if fmt.get("service_locations"):
+        story.append(Paragraph("Internet", h3))
+        story.append(_section(["SL", "Location Name", "Bandwidth(Mbps)", "Remarks"],
+                              [[str(i + 1), r.get("name") or "", r.get("bandwidth") or "", r.get("remarks") or ""]
+                               for i, r in enumerate(fmt["service_locations"])], _fmt_w))
+        _comment("service_locations")
+    if fmt.get("ggc"):
+        story.append(Paragraph("GGC", h3))
+        story.append(_section(["SL", "Location Name", "Bandwidth(Mbps)", "Remarks"],
+                              [[str(i + 1), r.get("name") or "", r.get("bandwidth") or "", r.get("remarks") or ""]
+                               for i, r in enumerate(fmt["ggc"])], _fmt_w))
+        _comment("ggc")
+    if fmt.get("fna"):
+        story.append(Paragraph("FNA", h3))
+        story.append(_section(["SL", "Location Name", "Bandwidth(Mbps)", "Remarks"],
+                              [[str(i + 1), r.get("name") or "", r.get("bandwidth") or "", r.get("remarks") or ""]
+                               for i, r in enumerate(fmt["fna"])], _fmt_w))
+        _comment("fna")
+    if fmt.get("data_connectivity"):
+        story.append(Paragraph("Data Connectivity", h3))
+        story.append(_section(["SL", "Location A", "Location B", "Bandwidth(Mbps)", "Remarks"],
+                              [[str(i + 1), r.get("location_a") or "", r.get("location_b") or "",
+                                r.get("bandwidth") or "", r.get("remarks") or ""]
+                               for i, r in enumerate(fmt["data_connectivity"])],
+                              [36, 150, 150, 110, usable - 36 - 150 - 150 - 110]))
+        _comment("data_connectivity")
+    if fmt.get("others"):
+        story.append(Paragraph("Others", h3))
+        story.append(_section(["SL", "Location Name", "Service", "Details", "Remarks"],
+                              [[str(i + 1), r.get("location_name") or "", r.get("service") or "",
+                                r.get("service_details") or "", r.get("remarks") or ""]
+                               for i, r in enumerate(fmt["others"])],
+                              [36, 120, 100, usable - 36 - 120 - 100 - 90, 90]))
+        _comment("others")
+    if not any(fmt.get(k) for k in ("locations", "service_locations", "ggc", "fna",
+                                    "data_connectivity", "others")):
+        # A service type with no format (IPTSP, Mail, Domain Hosting):
+        # the SOF file carries the service details.
+        story.append(Paragraph("Service: " + (service.get("service") or service.get("service_type") or "—"), small))
+    story.append(Spacer(1, 10))
+    if service.get("work_order_file"):
+        story.append(Paragraph("Work order file - " + service["work_order_file"], small))
+
+    # ---- page 3: commercial details ----
+    story.append(PageBreak())
+    story.append(Paragraph("Commercial Details", h2))
+    story.append(Paragraph((service.get("sof_number") or "") + " · " + (client.get("client_name") or ""), page_line))
+    commercial = commercial or {}
+    story.append(Paragraph("Payment Breakdown", h3))
+    _pay_w = [30, 100, 150, 70, 55, 55, usable - 30 - 100 - 150 - 70 - 55 - 55]
+    _pay_data = [[Paragraph(_pdf_text(c), head_r if i in (4, 5, 6) else head)
+                  for i, c in enumerate(["SL", "Service", "Location name", "Quantity",
+                                         "OTC(BDT)", "MRC/UNIT(BDT)", "MRC(BDT)"])]]
+    for _i, _p in enumerate(commercial.get("payments") or []):
+        _pay_data.append([Paragraph(_pdf_text(v), small_r if _j in (4, 5, 6) else small)
+                          for _j, v in enumerate([str(_i + 1), _p.get("service") or "",
+                                                  _p.get("location_name") or "", _p.get("quantity") or "",
+                                                  _p.get("otc") or "", _p.get("mrc_unit") or "",
+                                                  _p.get("mrc") or ""])])
+    _pay_t = Table(_pay_data, colWidths=_pay_w, repeatRows=1)
+    _pay_t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), accent),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, light]),
+        ("GRID", (0, 0), (-1, -1), 0.4, border),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+    story.append(_pay_t)
+    _tot_r = ParagraphStyle("totr", fontName=font["bold"], fontSize=9, leading=12, alignment=2)
+    _tot = Table([[Paragraph("<b>Total</b>", ParagraphStyle("tot", fontName=font["bold"], fontSize=9, leading=12, alignment=2)),
+                   Paragraph(f"<b>{_pdf_text(commercial.get('total_otc') or '')}</b>", _tot_r),
+                   Paragraph(f"<b>{_pdf_text(commercial.get('total_mrc') or '')}</b>", _tot_r)]],
+                 colWidths=[usable - 55 - 55, 55, 55])
+    _tot.setStyle(TableStyle([
+        ("LINEABOVE", (0, 0), (-1, 0), 0.8, ink),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+    story.append(_tot)
+    story.append(Spacer(1, 10))
+    if commercial.get("include_vat_otc"):
+        story.append(Paragraph(f"Total OTC with {_pdf_text(commercial.get('vat_percent_otc') or '')}% vat = "
+                               f"<b>{_pdf_text(commercial.get('total_otc_vat') or '')}</b>", small))
+    if commercial.get("include_vat_mrc"):
+        story.append(Paragraph(f"Total MRC with {_pdf_text(commercial.get('vat_percent_mrc') or '')}% vat = "
+                               f"<b>{_pdf_text(commercial.get('total_mrc_vat') or '')}</b>", small))
+    story.append(Spacer(1, 8))
+    story.append(Paragraph("In Word Total OTC: " + (commercial.get("words_otc") or ""), small))
+    story.append(Paragraph("In Word Total MRC: " + (commercial.get("words_mrc") or ""), small))
+
+    # ---- signature blocks, after a gap under the In Word lines ----
+    story.append(Spacer(1, 28))
+    _sig_head = ParagraphStyle("sighead", fontName=font["bold"], fontSize=9, leading=12)
+    _sig_name = ParagraphStyle("signame", fontName=font["bold"], fontSize=9, leading=12)
+    _sig_role = ParagraphStyle("sigrole", fontName=font["regular"], fontSize=9, leading=12, textColor=muted)
+    _sig_lab = ParagraphStyle("siglab", fontName=font["bold"], fontSize=9, leading=12)
+    _sig_val = ParagraphStyle("sigval", fontName=font["regular"], fontSize=9, leading=12)
+    _sig_w = usable / 2 - 12
+    # Left: the Sales admin's signature. Blank before approval; once he
+    # approves, his signature image (fixed height, so its line sits at
+    # the same place as the customer's blank line) with his full name,
+    # designation and department under the line. An approver with no
+    # uploaded signature shows the name block with a blank space above it.
+    def _sig_img(path, height, max_w):
+        """The approver's signature at a fixed height, capped at max_w
+        so a wide signature never runs past its column."""
+        try:
+            if not path or not os.path.exists(path):
+                return Spacer(1, height)
+            _ir = ImageReader(path)
+            _iw, _ih = _ir.getSize()
+            if not _iw or not _ih:
+                return Spacer(1, height)
+            _w = height * _iw / _ih
+            if _w > max_w:
+                _w = max_w
+                height = _w * _ih / _iw
+            return Image(path, width=_w, height=height)
+        except Exception:
+            return Spacer(1, height)
+
+    _left_rows = [[Paragraph("FOR AND ON BEHALF OF HRC TECHNOLOGIES LTD", _sig_head)],
+                  [Spacer(1, 6)]]
+    if approver:
+        if approver.get("signature_path"):
+            _left_rows.append([_sig_img(approver["signature_path"], 1.4 * cm, _sig_w)])
+        else:
+            _left_rows.append([Spacer(1, 1.4 * cm)])
+        _left_rows.append([Paragraph(approver.get("full_name") or "", _sig_name)])
+        if approver.get("designation"):
+            _left_rows.append([Paragraph(approver["designation"], _sig_role)])
+        if approver.get("department"):
+            _left_rows.append([Paragraph(approver["department"], _sig_role)])
+    else:
+        _left_rows.append([Spacer(1, 1.4 * cm)])
+    _left_sig = Table(_left_rows, colWidths=[_sig_w], style=[
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ("VALIGN", (0, 0), (-1, -1), "TOP")])
+    # Right: the customer — a blank line to sign, then the NAME /
+    # DESIGNATION / DATE table the account manager typed in.
+    _cust = Table([
+        [Paragraph("NAME", _sig_lab), Paragraph(commercial.get("customer_name") or "", _sig_val)],
+        [Paragraph("DESIGNATION", _sig_lab), Paragraph(commercial.get("customer_designation") or "", _sig_val)],
+        [Paragraph("DATE", _sig_lab), Paragraph(commercial.get("customer_date") or "", _sig_val)],
+    ], colWidths=[100, _sig_w - 100], style=[
+        ("GRID", (0, 0), (-1, -1), 0.8, ink),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)])
+    _right_sig = Table([
+        [Paragraph("FOR AND ON BEHALF OF CUSTOMER", _sig_head)],
+        [Spacer(1, 6)],
+        [Spacer(1, 1.4 * cm)],
+        [Table([[""]], colWidths=[_sig_w], style=[
+            ("LINEBELOW", (0, 0), (-1, -1), 1, ink),
+            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)])],
+        [Spacer(1, 6)],
+        [_cust],
+    ], colWidths=[_sig_w], style=[
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ("VALIGN", (0, 0), (-1, -1), "TOP")])
+    story.append(Table([[_left_sig, _right_sig]], colWidths=[usable / 2, usable / 2],
+                       style=[("VALIGN", (0, 0), (-1, -1), "TOP"),
+                              ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+
     # No footer text: the QR and share code are drawn in the page footer
     # at the bottom left (see _on_page) and the page number at the bottom
     # right, with nothing in between — the same footer as the invoices.
     def _on_page(canvas, _doc):
-        canvas.saveState(); canvas.setFont(font["regular"], 8); canvas.setFillColor(colors.HexColor("#506A7B"))
+        canvas.saveState(); canvas.setFont(font["regular"], 8); canvas.setFillColor(muted)
         canvas.drawRightString(A4[0] - 1.4 * cm, 0.8 * cm, f"Page {canvas.getPageNumber()}")
         if code:
-            canvas.setFont(font["bold"], 9); canvas.setFillColor(colors.HexColor("#10283A"))
+            canvas.setFont(font["bold"], 9); canvas.setFillColor(ink)
             canvas.drawString(1.4 * cm, 0.8 * cm, f"Share code: {code}")
             if qr_url:
                 try:

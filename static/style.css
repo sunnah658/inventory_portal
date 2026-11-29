@@ -255,6 +255,18 @@ details.dt .pop{position:absolute;right:0;top:36px;z-index:15;background:var(--p
 .pay-vatrow input.pay-val{width:130px;font-weight:700;border:1px solid #b9c9d4;border-radius:4px;padding:4px 6px;font-size:12px;font-family:inherit;background:#fff;box-sizing:border-box}
 .pay-vatgap{margin-top:14px}
 .pay-vatgap div{margin:4px 0}
+.pay-vatlabel{font-weight:700;margin:14px 0 2px}
+.pay-sig{margin-top:30px;display:flex;gap:60px;font-size:13px}
+.pay-sigcol{flex:1;min-width:0}
+.pay-sighead{font-weight:700;font-size:13px;margin-bottom:10px}
+.pay-sigimg{display:block;max-width:220px;max-height:56px;margin:4px 0 2px}
+.pay-sigblank{height:56px;margin:4px 0 2px}
+.pay-signame{font-weight:700;margin-top:2px}
+.pay-sigrole{color:#506a7b}
+.pay-custrow{display:flex;align-items:center;gap:10px;margin:10px 0}
+.pay-custrow label{width:170px;flex:0 0 auto}
+.pay-custrow input{width:300px;max-width:100%;border:1px solid #b9c9d4;border-radius:4px;padding:5px 7px;font-size:13px;font-family:inherit;background:#fff;box-sizing:border-box}
+.pay-custrow input.pay-date{width:170px}
 .fmtpick{appearance:none;-webkit-appearance:none;width:15px;height:15px;border:1.2px solid #000;background:#fff;vertical-align:middle;cursor:pointer;margin:0 4px 0 0;position:relative;flex:none}
 .fmtpick:checked{background:#dce6f1}
 .fmtpick:checked::after{content:"✓";position:absolute;inset:0;text-align:center;line-height:13px;font-size:12px}

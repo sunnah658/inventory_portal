@@ -47,7 +47,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 import config
 import exports
 import routes_deptdb
-from auth import login_required
+from auth import _user_signature_path, login_required
 from core import ddb_is_tab_admin, ddb_shared_tabs, ddb_tabs, dept_member_ids, external_url, new_random_code_text, next_client_serial, notify
 from models import get_db, log, setting_get, setting_set
 from utils import is_portal_admin, like_pattern, page_info
@@ -1223,9 +1223,13 @@ _TENS = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eigh
 
 
 def _pay_words(n):
-    """A whole amount in words, the portal's amount-in-words style
-    (Thousand / Million) with "Taka Only" — the same words the invoice
-    and request PDFs use for BDT."""
+    """A whole amount in words, in the Bangladeshi numbering the
+    Commercial Details uses (Thousand / Lac / Crore) with "Taka Only" —
+    1,50,000 is "One Lac Fifty Thousand Taka Only", 1,25,00,000 is
+    "One Crore Twenty-Five Lac Taka Only", and below one Lac it reads
+    as before ("Ten Thousand Three Hundred Fifty Taka Only"). Only the
+    commercial totals use this; the invoices and item requests keep
+    their own amount_in_words (Thousand / Million)."""
     def _w(m):
         if m == 0:
             return "Zero"
@@ -1235,27 +1239,33 @@ def _pay_words(n):
             return _TENS[m // 10] + ("-" + _ONES[m % 10] if m % 10 else "")
         if m < 1000:
             return _ONES[m // 100] + " Hundred" + (" " + _w(m % 100) if m % 100 else "")
-        if m < 1000000:
+        if m < 100000:
             return _w(m // 1000) + " Thousand" + (" " + _w(m % 1000) if m % 1000 else "")
-        return _w(m // 1000000) + " Million" + (" " + _w(m % 1000000) if m % 1000000 else "")
+        if m < 10000000:
+            return _w(m // 100000) + " Lac" + (" " + _w(m % 100000) if m % 100000 else "")
+        return _w(m // 10000000) + " Crore" + (" " + _w(m % 10000000) if m % 10000000 else "")
     return _w(int(round(abs(n or 0)))) + " Taka Only"
 
 
 def _blank_commercial():
-    """One SOF's Commercial Details, empty (build 126): the Payment
-    breakdown rows and the VAT settings. The totals and the words are
-    worked out from the rows, never typed."""
-    return {"payments": [], "include_vat": 0, "vat_percent": "",
+    """One SOF's Commercial Details, empty (build 126, VAT split in
+    build 128): the Payment breakdown rows, one VAT per side (OTC and
+    MRC, each with its own tickbox and percent), and the customer
+    signatory the account manager types in. The totals and the words
+    are worked out from the rows, never typed."""
+    return {"payments": [], "include_vat_otc": 0, "vat_percent_otc": "",
+            "include_vat_mrc": 0, "vat_percent_mrc": "",
             "total_otc_vat": "", "total_mrc_vat": "",
-            "total_otc": "", "total_mrc": "", "words_otc": "", "words_mrc": ""}
+            "total_otc": "", "total_mrc": "", "words_otc": "", "words_mrc": "",
+            "customer_name": "", "customer_designation": "", "customer_date": ""}
 
 
 def _commercial_totals(c):
     """Work out a commercial dict's totals and words in place: the
-    table's OTC and MRC sums, the VAT-included totals when VAT is
-    ticked (a whole number), and the In Word lines — the VAT-included
-    totals in words when VAT is ticked, the table totals in words when
-    it is not."""
+    table's OTC and MRC sums, the VAT-included total of each side when
+    that side's VAT is ticked (a whole number), and the In Word lines
+    in Lac and Crore — each side's VAT-included total in words when its
+    VAT is ticked, the table total in words when it is not."""
     c = c or _blank_commercial()
     total_otc = sum(_money_num(p.get("otc")) or 0 for p in c.get("payments") or [])
     total_mrc = sum(_money_num(p.get("mrc")) or 0 for p in c.get("payments") or [])
@@ -1263,16 +1273,18 @@ def _commercial_totals(c):
     c["total_mrc"] = f"{total_mrc:,.0f}" if total_mrc else ""
     vat_otc = _money_num(c.get("total_otc_vat"))
     vat_mrc = _money_num(c.get("total_mrc_vat"))
-    if c.get("include_vat"):
-        pct = _money_num(c.get("vat_percent")) or 0
+    if c.get("include_vat_otc"):
+        pct = _money_num(c.get("vat_percent_otc")) or 0
         if vat_otc is None:
             vat_otc = round(total_otc * (1 + pct / 100))
             c["total_otc_vat"] = f"{vat_otc:,.0f}" if vat_otc else ""
+    if c.get("include_vat_mrc"):
+        pct = _money_num(c.get("vat_percent_mrc")) or 0
         if vat_mrc is None:
             vat_mrc = round(total_mrc * (1 + pct / 100))
             c["total_mrc_vat"] = f"{vat_mrc:,.0f}" if vat_mrc else ""
-    c["words_otc"] = _pay_words(vat_otc if c.get("include_vat") else total_otc)
-    c["words_mrc"] = _pay_words(vat_mrc if c.get("include_vat") else total_mrc)
+    c["words_otc"] = _pay_words(vat_otc if c.get("include_vat_otc") else total_otc)
+    c["words_mrc"] = _pay_words(vat_mrc if c.get("include_vat_mrc") else total_mrc)
     return c
 
 
@@ -1281,29 +1293,46 @@ def _commercial_has_data(c):
         return False
     if c.get("payments"):
         return True
-    return bool(c.get("include_vat") or c.get("vat_percent")
-                or c.get("total_otc_vat") or c.get("total_mrc_vat"))
+    return bool(c.get("include_vat_otc") or c.get("vat_percent_otc")
+                or c.get("include_vat_mrc") or c.get("vat_percent_mrc")
+                or c.get("total_otc_vat") or c.get("total_mrc_vat")
+                or c.get("customer_name") or c.get("customer_designation")
+                or c.get("customer_date"))
 
 
 def _commercial_norm(c):
     """A commercial dict stripped to what the user sets, for the change
-    check: the payment rows and the VAT settings. The worked-out
-    totals and words are not compared — they follow the rows."""
+    check: the payment rows, the two VAT settings and the customer
+    signatory. The worked-out totals and words are not compared — they
+    follow the rows. Build 127 stored one VAT for both sides; a staged
+    SOF still carrying the old keys feeds both sides with it."""
     c = c or _blank_commercial()
+    _inc_otc, _pct_otc = c.get("include_vat_otc"), c.get("vat_percent_otc")
+    _inc_mrc, _pct_mrc = c.get("include_vat_mrc"), c.get("vat_percent_mrc")
+    if _inc_otc is None and c.get("include_vat") is not None:
+        _inc_otc, _pct_otc = c.get("include_vat"), c.get("vat_percent")
+    if _inc_mrc is None and c.get("include_vat") is not None:
+        _inc_mrc, _pct_mrc = c.get("include_vat"), c.get("vat_percent")
     return {"payments": [{"service": p.get("service") or "", "location_name": p.get("location_name") or "",
                           "quantity": p.get("quantity") or "", "otc": p.get("otc") or "",
                           "mrc_unit": p.get("mrc_unit") or "", "mrc": p.get("mrc") or "",
                           "is_manual": 1 if p.get("is_manual") else 0}
                          for p in c.get("payments") or []],
-            "include_vat": 1 if c.get("include_vat") else 0,
-            "vat_percent": c.get("vat_percent") or "",
+            "include_vat_otc": 1 if _inc_otc else 0,
+            "vat_percent_otc": _pct_otc or "",
+            "include_vat_mrc": 1 if _inc_mrc else 0,
+            "vat_percent_mrc": _pct_mrc or "",
             "total_otc_vat": c.get("total_otc_vat") or "",
-            "total_mrc_vat": c.get("total_mrc_vat") or ""}
+            "total_mrc_vat": c.get("total_mrc_vat") or "",
+            "customer_name": c.get("customer_name") or "",
+            "customer_designation": c.get("customer_designation") or "",
+            "customer_date": c.get("customer_date") or ""}
 
 
 def _commercial_from_db(db, sof_id):
-    """The stored Commercial Details of one SOF (build 126): the
-    Payment breakdown rows in position order and the VAT settings."""
+    """The stored Commercial Details of one SOF (build 126, VAT split
+    in build 128): the Payment breakdown rows in position order, the
+    two VAT settings and the customer signatory."""
     c = _blank_commercial()
     c["payments"] = [dict(service=r["service"] or "", location_name=r["location_name"] or "",
                           quantity=r["quantity"] or "",
@@ -1315,17 +1344,25 @@ def _commercial_from_db(db, sof_id):
                                         "WHERE sof_id=? ORDER BY position, id", (sof_id,)).fetchall()]
     row = db.execute("SELECT * FROM client_sof_commercial WHERE sof_id=?", (sof_id,)).fetchone()
     if row:
-        c["include_vat"] = 1 if row["include_vat"] else 0
-        c["vat_percent"] = (f"{row['vat_percent']:g}" if row["vat_percent"] is not None else "")
+        c["include_vat_otc"] = 1 if row["include_vat_otc"] else 0
+        c["vat_percent_otc"] = (f"{float(row['vat_percent_otc']):g}" if row["vat_percent_otc"] is not None else "")
+        c["include_vat_mrc"] = 1 if row["include_vat_mrc"] else 0
+        c["vat_percent_mrc"] = (f"{float(row['vat_percent_mrc']):g}" if row["vat_percent_mrc"] is not None else "")
         c["total_otc_vat"] = (f"{row['total_otc_vat']:,.0f}" if row["total_otc_vat"] is not None else "")
         c["total_mrc_vat"] = (f"{row['total_mrc_vat']:,.0f}" if row["total_mrc_vat"] is not None else "")
+        c["customer_name"] = row["customer_name"] or ""
+        c["customer_designation"] = row["customer_designation"] or ""
+        c["customer_date"] = str(row["customer_date"])[:10] if row["customer_date"] else ""
     return _commercial_totals(c)
 
 
 def _write_commercial(db, sof_id, c):
-    """Store one SOF's Commercial Details (build 126): the old rows go
-    first, then the new ones. A SOF with no payment rows and no VAT
-    keeps no rows."""
+    """Store one SOF's Commercial Details (build 126, VAT split in
+    build 128): the old rows go first, then the new ones. A SOF with
+    no payment rows, no VAT and no customer signatory keeps no rows.
+    A staged SOF still carrying the single build-127 VAT is normalised
+    first, so the old VAT feeds both sides."""
+    c = _commercial_norm(c)
     db.execute("DELETE FROM client_sof_payment WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_commercial WHERE sof_id=?", (sof_id,))
     if not _commercial_has_data(c):
@@ -1337,11 +1374,16 @@ def _write_commercial(db, sof_id, c):
                     p.get("quantity") or None, _money_num(p.get("otc")),
                     _money_num(p.get("mrc_unit")), _money_num(p.get("mrc")),
                     1 if p.get("is_manual") else 0))
-    db.execute("INSERT INTO client_sof_commercial(sof_id,include_vat,vat_percent,total_otc_vat,total_mrc_vat) "
-               "VALUES (?,?,?,?,?)",
-               (sof_id, 1 if c.get("include_vat") else 0,
-                _money_num(c.get("vat_percent")), _money_num(c.get("total_otc_vat")),
-                _money_num(c.get("total_mrc_vat"))))
+    db.execute("INSERT INTO client_sof_commercial(sof_id,include_vat_otc,vat_percent_otc,include_vat_mrc,"
+               "vat_percent_mrc,total_otc_vat,total_mrc_vat,customer_name,customer_designation,customer_date) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?)",
+               (sof_id, 1 if c.get("include_vat_otc") else 0,
+                _money_num(c.get("vat_percent_otc")),
+                1 if c.get("include_vat_mrc") else 0,
+                _money_num(c.get("vat_percent_mrc")),
+                _money_num(c.get("total_otc_vat")), _money_num(c.get("total_mrc_vat")),
+                c.get("customer_name") or None, c.get("customer_designation") or None,
+                c.get("customer_date") or None))
 
 
 def _qty_num(q):
@@ -1402,12 +1444,24 @@ def _read_commercial(f, i, errors):
                               "mrc_unit": f"{_unit:,.0f}" if _unit is not None else "",
                               "mrc": f"{_mrc:,.0f}" if _mrc else "",
                               "is_manual": 1 if (_pick(_mans, j) or "").strip() == "1" else 0})
-    c["include_vat"] = 1 if f.get(f"pay_include_vat_{i}") else 0
-    _pct = (f.get(f"pay_vat_pct_{i}") or "").strip()
-    if _pct and _money_num(_pct) is None:
-        errors.append("Page 3: the VAT percent must be a number.")
-        _pct = ""
-    c["vat_percent"] = _pct
+    # Build 128: two VAT options, one for the OTC and one for the MRC —
+    # each has its own tickbox, percent and VAT-included total. The
+    # totals are the values the user left in the boxes (they are
+    # editable), and a missing one is worked out from the table total
+    # and its own percent. The customer signatory (name, designation,
+    # date) is typed by the account manager for the PDF's customer block.
+    c["include_vat_otc"] = 1 if f.get(f"pay_include_vat_otc_{i}") else 0
+    _pct_o = (f.get(f"pay_vat_pct_otc_{i}") or "").strip()
+    if _pct_o and _money_num(_pct_o) is None:
+        errors.append("Page 3: the OTC VAT percent must be a number.")
+        _pct_o = ""
+    c["vat_percent_otc"] = _pct_o
+    c["include_vat_mrc"] = 1 if f.get(f"pay_include_vat_mrc_{i}") else 0
+    _pct_m = (f.get(f"pay_vat_pct_mrc_{i}") or "").strip()
+    if _pct_m and _money_num(_pct_m) is None:
+        errors.append("Page 3: the MRC VAT percent must be a number.")
+        _pct_m = ""
+    c["vat_percent_mrc"] = _pct_m
     _vo = (f.get(f"pay_vat_otc_{i}") or "").strip()
     _vm = (f.get(f"pay_vat_mrc_{i}") or "").strip()
     if _vo and _money_num(_vo) is None:
@@ -1418,6 +1472,9 @@ def _read_commercial(f, i, errors):
         _vm = ""
     c["total_otc_vat"] = _vo
     c["total_mrc_vat"] = _vm
+    c["customer_name"] = _clean(f.get(f"pay_customer_name_{i}"), 255)
+    c["customer_designation"] = _clean(f.get(f"pay_customer_designation_{i}"), 255)
+    c["customer_date"] = _clean(f.get(f"pay_customer_date_{i}"), 20)
     return _commercial_totals(c)
 
 
@@ -2166,6 +2223,13 @@ def _contacts_form_data(db):
 
 def _show_form(db, form, cid=None, c=None, errors=None, am_mode=False, page1_locked=False,
                services_blank=False):
+    # Build 128: each existing SOF carries its approver for the
+    # signature block on the Commercial Details page — a new SOF has
+    # none (no approval yet), so the block stays blank.
+    if cid and c is not None:
+        for _r in form.get("services") or []:
+            if _r.get("id"):
+                _r["approver"] = _sof_approver(db, c, _r["id"])
     departments, contact_depts, users_info = _contacts_form_data(db)
     fields = {p: _form_fields(db, p) for p in (1, 2)}
     for p in (1, 2):
@@ -3538,9 +3602,49 @@ def sof_view(cid, sid):
 
 
 # ---------------------------------------------------------------- SOF PDF: one document per SOF (build 93)
+def _sof_approver(db, c, sof_id):
+    """The Sales admin who approved this SOF, for the signature block
+    on the Commercial Details page and the SOF PDF (build 128). The
+    most recent approval of the SOF wins: an approved SOF change (the
+    Sales admin who approved the staged edit) over the client approval
+    (the Sales admin who approved the client, which approves its
+    SOFs). Before any approval there is no approver and the block
+    stays blank. Returns {full_name, designation, department,
+    signature_path, signature_data_uri} or None. The data URI is for
+    the form (HTML); the PDF draws the file path."""
+    uid = None
+    edit = db.execute("SELECT decided_by FROM client_sof_edits WHERE service_id=? AND status='approved' "
+                      "ORDER BY decided_at DESC, id DESC LIMIT 1", (sof_id,)).fetchone()
+    if edit and edit["decided_by"]:
+        uid = edit["decided_by"]
+    elif c and c.get("decided_by") and c.get("status") not in ("pending", "rejected"):
+        uid = c["decided_by"]
+    if not uid:
+        return None
+    u = db.execute("SELECT u.full_name, u.designation, u.signature_path, d.name AS dept_name FROM users u "
+                   "LEFT JOIN departments d ON d.id=u.department_id WHERE u.id=?", (uid,)).fetchone()
+    if u is None:
+        return None
+    sig_path = _user_signature_path(u["signature_path"]) if u["signature_path"] else None
+    sig_uri = None
+    if sig_path:
+        try:
+            import base64
+            with open(sig_path, "rb") as fh:
+                sig_uri = "data:image/png;base64," + base64.b64encode(fh.read()).decode()
+        except Exception:
+            sig_uri = None
+    return {"full_name": u["full_name"] or "", "designation": u["designation"] or "",
+            "department": u["dept_name"] or "", "signature_path": sig_path,
+            "signature_data_uri": sig_uri}
+
+
 def _build_sof_pdf(db, c, s):
-    """The SOF's PDF (approved in sof-format-v2.jpg), built fresh on every download."""
-    contacts = [dict(r) for r in db.execute(
+    """The SOF's PDF (build 128, approved in sof-pdf-preview.jpg):
+    three pages — the client information, the services, and the
+    commercial details with the two signature blocks. Built fresh on
+    every download."""
+    contacts = [dict(r, kind_label=CONTACT_KIND_LABEL.get(r.get("ctype") or "", "")) for r in db.execute(
         "SELECT * FROM client_contacts WHERE client_id=? ORDER BY position, id", (c["id"],)).fetchall()]
     custom = _load_custom(db, c["id"])
     custom_vals = [(f["name"], custom.get(("service", s["id"], f["id"]), ""))
@@ -3549,15 +3653,25 @@ def _build_sof_pdf(db, c, s):
     client = {"client_name": c["client_name"], "client_no": client_no(c),
               "business_type": c["business_type"] or "", "phone": c["phone"] or "",
               "email": c["email"] or "", "address": c["address"] or "", "notes": c["notes"] or "",
+              "bin": c.get("bin") or "", "bin_address": c.get("bin_address") or "",
+              "tin": c.get("tin") or "",
               "account_manager": c["am_full_name"] or c["am_name"] or ""}
     service = {"sof_number": s["sof_number"], "service": s["service"], "details": s["details"] or "",
+               "service_type": s.get("service_type") or "",
+               "billing_type": s.get("billing_type") or "",
                "activation_date": str(s["activation_date"])[:10] if s["activation_date"] else "",
+               "commercial_impact_date": str(s["commercial_impact_date"])[:10] if s.get("commercial_impact_date") else "",
+               "termination_date": str(s["termination_date"])[:10] if s.get("termination_date") else "",
+               "work_order_file": (_file_info(s.get("work_order_file")) or {}).get("original", ""),
                "created_at": str(c["created_at"])[:10] if c["created_at"] else ""}
     code = s["public_code"] or ""
     qr = external_url(db, "clients.sof_code_page", code=code) if code else ""
     return exports.sof_pdf(client, service, contacts, custom_vals, code,
                            setting_get(db, "company_name", config.DEFAULT_COMPANY_NAME),
-                           config.DEFAULT_COMPANY_ADDRESS, qr)
+                           config.DEFAULT_COMPANY_ADDRESS, qr,
+                           fmt=_format_from_db(db, s["id"]),
+                           commercial=_commercial_from_db(db, s["id"]),
+                           approver=_sof_approver(db, c, s["id"]))
 
 
 def _sof_with_code(db, cid, sid):

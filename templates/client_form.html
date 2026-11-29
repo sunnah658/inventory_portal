@@ -242,12 +242,12 @@
     // re-works the words, so the hand-typed value stands.
     var sec=e.target.closest('[data-pay-sec]');
     if(!sec)return;
-    if(e.target.matches('input[name^="pay_otc_"],input[name^="pay_mrc_unit_"],input[name^="pay_quantity_"],[data-pay-vat-pct]'))recalcCommercial(sec);
-    if(e.target.matches('[data-pay-vat-otc],[data-pay-vat-mrc]'))recalcWords(sec);
+    if(e.target.matches('input[name^="pay_otc_"],input[name^="pay_mrc_unit_"],input[name^="pay_quantity_"],[data-pay-vat-pct-otc],[data-pay-vat-pct-mrc]'))recalcCommercial(sec);
+    if(e.target.matches('[data-pay-vat-otc-val],[data-pay-vat-mrc-val]'))recalcWords(sec);
   });
   form.addEventListener('change',function(e){
     if(e.target.matches('[data-svc-type]'))syncSvc();
-    if(e.target.matches('[data-pay-vat]')){
+    if(e.target.matches('[data-pay-vat-otc],[data-pay-vat-mrc]')){
       var sec=e.target.closest('[data-pay-sec]');
       if(sec)recalcCommercial(sec);
     }
@@ -261,8 +261,9 @@
   // column. A Data Connectivity row with two ends reads "A - B".
   // MRC is Quantity x MRC/Unit, a whole number; the Total row sums
   // OTC and MRC; the VAT lines and the In Word lines follow the
-  // totals. The words match the portal's amount-in-words (Thousand /
-  // Million, "Taka Only").
+  // totals. The words are the Bangladeshi numbering the Commercial
+  // Details uses (Thousand / Lac / Crore, "Taka Only") — not the
+  // Thousand / Million of the invoices and item requests.
   function qtyNum(q){
     var m=String(q||'').match(/[\d,]+(\.\d+)?/);
     return m?parseFloat(m[0].replace(/,/g,'')):0;
@@ -282,8 +283,9 @@
     if(n<20)return _ONES[n];
     if(n<100)return _TENS[Math.floor(n/10)]+(n%10?'-'+_ONES[n%10]:'');
     if(n<1000)return _ONES[Math.floor(n/100)]+' Hundred'+(n%100?' '+numWords(n%100):'');
-    if(n<1000000)return numWords(Math.floor(n/1000))+' Thousand'+(n%1000?' '+numWords(n%1000):'');
-    return numWords(Math.floor(n/1000000))+' Million'+(n%1000000?' '+numWords(n%1000000):'');
+    if(n<100000)return numWords(Math.floor(n/1000))+' Thousand'+(n%1000?' '+numWords(n%1000):'');
+    if(n<10000000)return numWords(Math.floor(n/100000))+' Lac'+(n%100000?' '+numWords(n%100000):'');
+    return numWords(Math.floor(n/10000000))+' Crore'+(n%10000000?' '+numWords(n%10000000):'');
   }
   function amountWords(n){return numWords(n)+' Taka Only';}
   function fieldVals(sec, base){
@@ -450,38 +452,53 @@
     if(totO)totO.textContent=totalOtc?money(totalOtc):'';
     var totM=sec.querySelector('[data-pay-total-mrc]');
     if(totM)totM.textContent=totalMrc?money(totalMrc):'';
-    var vatBox=sec.querySelector('[data-pay-vat]');
-    var pct=numVal(sec.querySelector('[data-pay-vat-pct]')?sec.querySelector('[data-pay-vat-pct]').value:'');
-    var ticked=vatBox&&vatBox.checked;
-    sec.querySelectorAll('[data-pay-vat-lines]').forEach(function(el){el.hidden=!ticked;});
-    sec.querySelectorAll('[data-pay-vat-pct-label]').forEach(function(el){
-      el.textContent=sec.querySelector('[data-pay-vat-pct]')?sec.querySelector('[data-pay-vat-pct]').value:'';
-    });
+    // Build 128: two VAT options, one for the OTC and one for the
+    // MRC — each has its own tickbox, percent and VAT-included total.
+    // Changing the table or a percent recomputes that side's total
+    // and overwrites a hand edit, as before.
     var vatOtc=0, vatMrc=0;
-    if(ticked){
-      vatOtc=Math.round(totalOtc*(1+pct/100));
-      vatMrc=Math.round(totalMrc*(1+pct/100));
-      var vo=sec.querySelector('[data-pay-vat-otc]');
+    var vatBoxO=sec.querySelector('[data-pay-vat-otc]');
+    var tickedO=vatBoxO&&vatBoxO.checked;
+    var pctO=numVal(sec.querySelector('[data-pay-vat-pct-otc]')?sec.querySelector('[data-pay-vat-pct-otc]').value:'');
+    sec.querySelectorAll('[data-pay-vat-lines-otc]').forEach(function(el){el.hidden=!tickedO;});
+    sec.querySelectorAll('[data-pay-vat-pct-label-otc]').forEach(function(el){
+      el.textContent=sec.querySelector('[data-pay-vat-pct-otc]')?sec.querySelector('[data-pay-vat-pct-otc]').value:'';
+    });
+    if(tickedO){
+      vatOtc=Math.round(totalOtc*(1+pctO/100));
+      var vo=sec.querySelector('[data-pay-vat-otc-val]');
       if(vo)vo.value=vatOtc?money(vatOtc):'';
-      var vm=sec.querySelector('[data-pay-vat-mrc]');
+    }
+    var vatBoxM=sec.querySelector('[data-pay-vat-mrc]');
+    var tickedM=vatBoxM&&vatBoxM.checked;
+    var pctM=numVal(sec.querySelector('[data-pay-vat-pct-mrc]')?sec.querySelector('[data-pay-vat-pct-mrc]').value:'');
+    sec.querySelectorAll('[data-pay-vat-lines-mrc]').forEach(function(el){el.hidden=!tickedM;});
+    sec.querySelectorAll('[data-pay-vat-pct-label-mrc]').forEach(function(el){
+      el.textContent=sec.querySelector('[data-pay-vat-pct-mrc]')?sec.querySelector('[data-pay-vat-pct-mrc]').value:'';
+    });
+    if(tickedM){
+      vatMrc=Math.round(totalMrc*(1+pctM/100));
+      var vm=sec.querySelector('[data-pay-vat-mrc-val]');
       if(vm)vm.value=vatMrc?money(vatMrc):'';
     }
     var wO=sec.querySelector('[data-pay-words-otc]');
-    if(wO)wO.textContent=amountWords(ticked?vatOtc:totalOtc);
+    if(wO)wO.textContent=amountWords(tickedO?vatOtc:totalOtc);
     var wM=sec.querySelector('[data-pay-words-mrc]');
-    if(wM)wM.textContent=amountWords(ticked?vatMrc:totalMrc);
+    if(wM)wM.textContent=amountWords(tickedM?vatMrc:totalMrc);
   }
   function recalcWords(sec){
     var totalOtc=numVal(sec.querySelector('[data-pay-total-otc]')?sec.querySelector('[data-pay-total-otc]').textContent:'');
     var totalMrc=numVal(sec.querySelector('[data-pay-total-mrc]')?sec.querySelector('[data-pay-total-mrc]').textContent:'');
-    var vatBox=sec.querySelector('[data-pay-vat]');
-    var ticked=vatBox&&vatBox.checked;
-    var vatOtc=numVal(sec.querySelector('[data-pay-vat-otc]')?sec.querySelector('[data-pay-vat-otc]').value:'');
-    var vatMrc=numVal(sec.querySelector('[data-pay-vat-mrc]')?sec.querySelector('[data-pay-vat-mrc]').value:'');
+    var vatBoxO=sec.querySelector('[data-pay-vat-otc]');
+    var tickedO=vatBoxO&&vatBoxO.checked;
+    var vatOtc=numVal(sec.querySelector('[data-pay-vat-otc-val]')?sec.querySelector('[data-pay-vat-otc-val]').value:'');
+    var vatBoxM=sec.querySelector('[data-pay-vat-mrc]');
+    var tickedM=vatBoxM&&vatBoxM.checked;
+    var vatMrc=numVal(sec.querySelector('[data-pay-vat-mrc-val]')?sec.querySelector('[data-pay-vat-mrc-val]').value:'');
     var wO=sec.querySelector('[data-pay-words-otc]');
-    if(wO)wO.textContent=amountWords(ticked?vatOtc:totalOtc);
+    if(wO)wO.textContent=amountWords(tickedO?vatOtc:totalOtc);
     var wM=sec.querySelector('[data-pay-words-mrc]');
-    if(wM)wM.textContent=amountWords(ticked?vatMrc:totalMrc);
+    if(wM)wM.textContent=amountWords(tickedM?vatMrc:totalMrc);
   }
   // + Add on the format tables: clone the last row, clear it, and
   // renumber the locations' SI and the service locations' SL column.

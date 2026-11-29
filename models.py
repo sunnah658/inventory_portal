@@ -1141,16 +1141,24 @@ CREATE TABLE IF NOT EXISTS client_sof_payment (
     FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- The Commercial Details VAT (build 126): one row per SOF — whether
--- VAT is included, the percent the user typed, and the two VAT-included
--- totals (auto-calculated from the Payment breakdown, editable).
+-- The Commercial Details VAT (build 126, split in build 128): one row
+-- per SOF — whether VAT is included on the OTC and on the MRC, each
+-- with its own percent, and the two VAT-included totals (auto-calculated
+-- from the Payment breakdown, editable). The customer signatory (build
+-- 128): the name, designation and date the account manager types in
+-- for the "FOR AND ON BEHALF OF CUSTOMER" block on the PDF.
 CREATE TABLE IF NOT EXISTS client_sof_commercial (
     id            INT AUTO_INCREMENT PRIMARY KEY,
     sof_id        INT NOT NULL,
-    include_vat   INT NOT NULL DEFAULT 0,
-    vat_percent   DECIMAL(5,2),
+    include_vat_otc INT NOT NULL DEFAULT 0,
+    vat_percent_otc DECIMAL(5,2),
+    include_vat_mrc INT NOT NULL DEFAULT 0,
+    vat_percent_mrc DECIMAL(5,2),
     total_otc_vat DECIMAL(15,2),
     total_mrc_vat DECIMAL(15,2),
+    customer_name VARCHAR(255),
+    customer_designation VARCHAR(255),
+    customer_date DATE,
     FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -1493,6 +1501,29 @@ def _upgrade_sof_status(conn):
                  "AND e.status IN ('awaiting','approved','san','ra_dates'))")
 
 
+def _upgrade_commercial_vat_128(conn):
+    """Build 128: the Commercial Details VAT is split — one VAT for the
+    OTC and one for the MRC, each with its own tickbox and percent —
+    and the customer signatory (name, designation, date) is stored per
+    SOF. An SOF that stored the single build-126 VAT keeps it on both
+    sides (the tick and the percent carry over), and the old columns go
+    once the copy is done, so a later restart cannot copy the old value
+    back over a change the user made to one side."""
+    _ensure_column(conn, "client_sof_commercial", "include_vat_otc", "INT NOT NULL DEFAULT 0")
+    _ensure_column(conn, "client_sof_commercial", "vat_percent_otc", "DECIMAL(5,2)")
+    _ensure_column(conn, "client_sof_commercial", "include_vat_mrc", "INT NOT NULL DEFAULT 0")
+    _ensure_column(conn, "client_sof_commercial", "vat_percent_mrc", "DECIMAL(5,2)")
+    _ensure_column(conn, "client_sof_commercial", "customer_name", "VARCHAR(255)")
+    _ensure_column(conn, "client_sof_commercial", "customer_designation", "VARCHAR(255)")
+    _ensure_column(conn, "client_sof_commercial", "customer_date", "DATE")
+    if "include_vat" in _columns(conn, "client_sof_commercial"):
+        conn.execute("UPDATE client_sof_commercial SET include_vat_otc=COALESCE(include_vat,0), "
+                     "vat_percent_otc=vat_percent, include_vat_mrc=COALESCE(include_vat,0), "
+                     "vat_percent_mrc=vat_percent")
+        _drop_column(conn, "client_sof_commercial", "include_vat")
+        _drop_column(conn, "client_sof_commercial", "vat_percent")
+
+
 def _upgrade_sof_dates(conn):
     """Build 93 moves the activation date from the client to each SOF.
     A client that already has a client-level date keeps it on every SOF
@@ -1777,6 +1808,13 @@ def _ensure_column(conn, table, column, ddl):
                      f"REFERENCES {m.group(1)}({m.group(2)}) {m.group(3) or ''}")
 
 
+def _drop_column(conn, table, column):
+    """Drop a column from an older table when it is still there (the
+    build that replaces it has copied the values over first)."""
+    if column in _columns(conn, table):
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+
+
 # Old versions kept equipment in one fixed table. These are turned into normal columns.
 _LEGACY_FIELDS = [
     ("asset_tag", "Asset tag", "text"), ("name", "Equipment name", "text"),
@@ -1849,6 +1887,7 @@ def init_db():
         _ensure_column(conn, "client_services", "san_file", "TEXT")  # this SOF's own SAN report (2026-11-23)
         _ensure_column(conn, "client_services", "san_by", "INT")
         _ensure_column(conn, "client_services", "san_at", "DATETIME")
+        _upgrade_commercial_vat_128(conn)
         _seed_client_form_fields(conn)
         _upgrade_sof_type_fields(conn)
         _upgrade_sof_status(conn)
