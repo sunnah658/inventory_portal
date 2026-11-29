@@ -25,7 +25,12 @@
    column is Details, a Work order heading with a file upload follows
    the Others table, and the Technical Details, Location Wise Last
    Mile and Offnet Support sections are gone from the page — the
-   answers already stored for them stay in the database. #}
+   answers already stored for them stay in the database. Build 127:
+   the Billing Mode dropdown shows "Choose billing mode" when nothing
+   is picked, every Bandwidth heading reads BANDWIDTH(Mbps), and the
+   GGC and FNA tables are multi-row like the Internet table — + Add
+   at the top right, a (-) on the left of every row, a picked location
+   freezing on + Add — one row per location. #}
 {% macro svc_name_options(locations, selected) %}
   <option value=""></option>
   {% for loc in locations %}{% if loc.name %}<option value="{{ loc.name }}"{{ ' selected' if loc.name == selected }}>{{ loc.name }}</option>{% endif %}{% endfor %}
@@ -40,7 +45,7 @@
   </div>
   <div class="fmt-sub"><span>Dates</span></div>
   <div class="sofrow">
-    <div class="soffield"><label>Billing Mode</label><select class="fmt-in" name="sof_billing_type"><option value=""></option><option value="Prepaid"{{ ' selected' if r.billing_type == 'Prepaid' }}>Prepaid</option><option value="Postpaid"{{ ' selected' if r.billing_type == 'Postpaid' }}>Postpaid</option></select></div>
+    <div class="soffield"><label>Billing Mode</label><select class="fmt-in" name="sof_billing_type"><option value="">Choose billing mode</option><option value="Prepaid"{{ ' selected' if r.billing_type == 'Prepaid' }}>Prepaid</option><option value="Postpaid"{{ ' selected' if r.billing_type == 'Postpaid' }}>Postpaid</option></select></div>
     <div class="soffield"><label>{{ fmap['sof_activation_date'].name }}{% if not am_mode %} <span class="req">*</span>{% endif %}</label><input class="fmt-in" name="sof_activation_date" type="date" value="{{ r.activation_date }}"{% if not am_mode %} required{% endif %}></div>
     <div class="soffield"><label>Commercial impact date</label><input class="fmt-in" name="sof_commercial_impact_date" type="date" value="{{ r.commercial_impact_date }}"></div>
     <div class="soffield"><label>Service end date</label><input class="fmt-in" name="sof_service_end_date" type="date" value="{{ r.termination_date }}"></div>
@@ -67,7 +72,7 @@
     <div class="fmt-bar">SERVICES</div>
     <div class="fmt-sub"><span>Internet</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
     <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH</th><th>REMARKS</th></tr></thead>
+      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
       <tbody>
       {% for s in r.format.service_locations %}
         <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
@@ -86,31 +91,51 @@
       </tbody>
     </table>
     <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_service_locations_{{ i }}" rows="2">{{ r.format.comments.service_locations }}</textarea></div>
-    <div class="fmt-sub"><span>GGC</span></div>
+    <div class="fmt-sub"><span>GGC</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
     <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH</th><th>REMARKS</th></tr></thead>
+      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
       <tbody>
-        <tr><td></td><td data-sl>1</td>
-        <td><select class="fmt-in" name="fmt_ggc_name_{{ i }}" data-ggc-name>{{ svc_name_options(r.format.locations, r.format.ggc.name) }}</select></td>
-        <td><input class="fmt-in" name="fmt_ggc_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ r.format.ggc.bandwidth }}"></td>
-        <td><input class="fmt-in" name="fmt_ggc_remarks_{{ i }}" type="text" maxlength="255" value="{{ r.format.ggc.remarks }}"></td></tr>
+      {% for g in r.format.ggc %}
+        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
+        {% if g.name %}
+        <td><span class="fmt-static">{{ g.name }}</span><input type="hidden" name="fmt_ggc_name_{{ i }}" value="{{ g.name }}"></td>
+        {% else %}
+        <td><select class="fmt-in" name="fmt_ggc_name_{{ i }}" data-ggc-name>{{ svc_name_options(r.format.locations, g.name) }}</select></td>
+        {% endif %}
+        <td><input class="fmt-in" name="fmt_ggc_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ g.bandwidth }}"></td>
+        <td><input class="fmt-in" name="fmt_ggc_remarks_{{ i }}" type="text" maxlength="255" value="{{ g.remarks }}"></td></tr>
+      {% endfor %}
+        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ r.format.ggc|length + 1 }}</td>
+        <td><select class="fmt-in" name="fmt_ggc_name_{{ i }}" data-ggc-name>{{ svc_name_options(r.format.locations, '') }}</select></td>
+        <td><input class="fmt-in" name="fmt_ggc_bandwidth_{{ i }}" type="text" maxlength="255"></td>
+        <td><input class="fmt-in" name="fmt_ggc_remarks_{{ i }}" type="text" maxlength="255"></td></tr>
       </tbody>
     </table>
     <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_ggc_{{ i }}" rows="2">{{ r.format.comments.ggc }}</textarea></div>
-    <div class="fmt-sub"><span>FNA</span></div>
+    <div class="fmt-sub"><span>FNA</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
     <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH</th><th>REMARKS</th></tr></thead>
+      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
       <tbody>
-        <tr><td></td><td data-sl>1</td>
-        <td><select class="fmt-in" name="fmt_fna_name_{{ i }}" data-fna-name>{{ svc_name_options(r.format.locations, r.format.fna.name) }}</select></td>
-        <td><input class="fmt-in" name="fmt_fna_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ r.format.fna.bandwidth }}"></td>
-        <td><input class="fmt-in" name="fmt_fna_remarks_{{ i }}" type="text" maxlength="255" value="{{ r.format.fna.remarks }}"></td></tr>
+      {% for g in r.format.fna %}
+        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
+        {% if g.name %}
+        <td><span class="fmt-static">{{ g.name }}</span><input type="hidden" name="fmt_fna_name_{{ i }}" value="{{ g.name }}"></td>
+        {% else %}
+        <td><select class="fmt-in" name="fmt_fna_name_{{ i }}" data-fna-name>{{ svc_name_options(r.format.locations, g.name) }}</select></td>
+        {% endif %}
+        <td><input class="fmt-in" name="fmt_fna_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ g.bandwidth }}"></td>
+        <td><input class="fmt-in" name="fmt_fna_remarks_{{ i }}" type="text" maxlength="255" value="{{ g.remarks }}"></td></tr>
+      {% endfor %}
+        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ r.format.fna|length + 1 }}</td>
+        <td><select class="fmt-in" name="fmt_fna_name_{{ i }}" data-fna-name>{{ svc_name_options(r.format.locations, '') }}</select></td>
+        <td><input class="fmt-in" name="fmt_fna_bandwidth_{{ i }}" type="text" maxlength="255"></td>
+        <td><input class="fmt-in" name="fmt_fna_remarks_{{ i }}" type="text" maxlength="255"></td></tr>
       </tbody>
     </table>
     <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_fna_{{ i }}" rows="2">{{ r.format.comments.fna }}</textarea></div>
     <div class="fmt-sub"><span>DATA CONNECTIVITY</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
     <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION A</th><th>LOCATION B</th><th>BANDWIDTH</th><th>REMARKS</th></tr></thead>
+      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION A</th><th>LOCATION B</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
       <tbody>
       {% for d in r.format.data_connectivity %}
         <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>

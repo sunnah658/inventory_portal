@@ -941,14 +941,15 @@ def _blank_format():
     technical details, the last-mile rows and the offnet support
     answers. Build 126: the GGC and FNA names are picked from a
     dropdown fed from the locations table, so they start blank — a
-    stored row keeps the name it was saved with. The technical
+    stored row keeps the name it was saved with. Build 127: the GGC
+    and FNA tables are multi-row (one row per location, like the
+    service locations), so they are lists here. The technical
     details, last-mile and offnet answers are no longer on the form,
     but their keys stay here so a stored format still reads back and
     a re-save never drops them. A format with no locations and no
     service locations counts as empty — no row is stored for it."""
     return {"locations": [], "service_locations": [],
-            "ggc": {"name": "", "bandwidth": "", "remarks": ""},
-            "fna": {"name": "", "bandwidth": "", "remarks": ""},
+            "ggc": [], "fna": [],
             "data_connectivity": [],
             "others": [],
             "comments": {"locations": "", "service_locations": "", "ggc": "",
@@ -977,9 +978,9 @@ def _format_has_data(fmt):
     if any((fmt.get("comments") or {}).values()):
         return True
     for _key in ("ggc", "fna"):
-        _row = fmt.get(_key) or {}
-        if _row.get("bandwidth") or _row.get("remarks"):
-            return True
+        for _row in (fmt.get(_key) or []):
+            if _row.get("name") or _row.get("bandwidth") or _row.get("remarks"):
+                return True
     return False
 
 
@@ -1068,16 +1069,17 @@ def _format_from_db(db, sof_id):
                                      remarks=r.get("remarks") or "")
                                 for r in db.execute("SELECT * FROM client_sof_service_locations "
                                                    "WHERE sof_id=? ORDER BY position, id", (sof_id,)).fetchall()]
-    # Build 124: the GGC and FNA rows (one each, name fixed) and the
-    # Data Connectivity rows. Build 125: Data Connectivity has two
-    # location columns — a build 124 row's old `name` reads as its
+    # Build 124: the GGC and FNA rows and the Data Connectivity rows.
+    # Build 127: GGC and FNA are multi-row tables (one row per
+    # location, like the service locations), so every stored row is
+    # read back, in position order. Build 125: Data Connectivity has
+    # two location columns — a build 124 row's old `name` reads as its
     # Location A, and a new row stores its Location A there too.
-    for _key, _tbl, _label in (("ggc", "client_sof_ggc", "GGC"), ("fna", "client_sof_fna", "FNA")):
-        _r = db.execute("SELECT * FROM " + _tbl + " WHERE sof_id=? ORDER BY position, id LIMIT 1",
-                        (sof_id,)).fetchone()
-        if _r:
-            fmt[_key] = {"name": _r["name"] or _label, "bandwidth": _r["bandwidth"] or "",
-                         "remarks": _r.get("remarks") or ""}
+    for _key, _tbl in (("ggc", "client_sof_ggc"), ("fna", "client_sof_fna")):
+        fmt[_key] = [dict(name=r["name"] or "", bandwidth=r["bandwidth"] or "",
+                          remarks=r.get("remarks") or "")
+                     for r in db.execute("SELECT * FROM " + _tbl + " WHERE sof_id=? "
+                                        "ORDER BY position, id", (sof_id,)).fetchall()]
     fmt["data_connectivity"] = [dict(location_a=r.get("location_a") or r["name"] or "",
                                      location_b=r.get("location_b") or "",
                                      bandwidth=r["bandwidth"] or "",
@@ -1174,19 +1176,17 @@ def _write_format(db, sof_id, fmt):
         db.execute("INSERT INTO client_sof_service_locations(sof_id,position,name,bandwidth,remarks) "
                    "VALUES (?,?,?,?,?)",
                    (sof_id, i, r["name"] or None, r["bandwidth"] or None, r.get("remarks") or None))
-    # Build 124: the GGC and FNA rows (one each, stored only when filled)
-    # and the Data Connectivity rows. Build 126: the GGC and FNA names
-    # are the location the user picked, not the fixed "GGC"/"FNA".
-    _g = fmt.get("ggc") or {}
-    if _g.get("bandwidth") or _g.get("remarks"):
-        db.execute("INSERT INTO client_sof_ggc(sof_id,position,name,bandwidth,remarks) VALUES (?,?,?,?,?)",
-                   (sof_id, 0, _g.get("name") or None, _g.get("bandwidth") or None,
-                    _g.get("remarks") or None))
-    _g = fmt.get("fna") or {}
-    if _g.get("bandwidth") or _g.get("remarks"):
-        db.execute("INSERT INTO client_sof_fna(sof_id,position,name,bandwidth,remarks) VALUES (?,?,?,?,?)",
-                   (sof_id, 0, _g.get("name") or None, _g.get("bandwidth") or None,
-                    _g.get("remarks") or None))
+    # Build 124: the GGC and FNA rows and the Data Connectivity rows.
+    # Build 126: the GGC and FNA names are the location the user
+    # picked, not the fixed "GGC"/"FNA". Build 127: the GGC and FNA
+    # tables are multi-row — one stored row per filled row, in order.
+    for _key, _tbl in (("ggc", "client_sof_ggc"), ("fna", "client_sof_fna")):
+        for _pos, _g in enumerate(fmt.get(_key) or []):
+            if _g.get("name") or _g.get("bandwidth") or _g.get("remarks"):
+                db.execute("INSERT INTO " + _tbl + "(sof_id,position,name,bandwidth,remarks) "
+                           "VALUES (?,?,?,?,?)",
+                           (sof_id, _pos, _g.get("name") or None, _g.get("bandwidth") or None,
+                            _g.get("remarks") or None))
     for i, r in enumerate(fmt.get("data_connectivity") or []):
         db.execute("INSERT INTO client_sof_data_connectivity(sof_id,position,name,location_a,location_b,"
                    "bandwidth,remarks) VALUES (?,?,?,?,?,?,?)",
@@ -1617,7 +1617,9 @@ def _read_sof_format(f, i, errors):
     names are picked from a dropdown, an Others row has a Location
     Name, and the Technical Details, Last Mile and Offnet Support
     sections are off the form — nothing is read for them, and the
-    stored answers stay in the database. Returns the format dict."""
+    stored answers stay in the database. Build 127: the GGC and FNA
+    tables are multi-row, so their rows are read as parallel lists
+    like the service locations. Returns the format dict."""
     fmt = _blank_format()
 
     def _lst(name):
@@ -1662,19 +1664,26 @@ def _read_sof_format(f, i, errors):
         errors.append("Page 2: add at least one location to be connected.")
     if not fmt["service_locations"]:
         errors.append("Page 2: add at least one service location.")
-    # Build 124: GGC and FNA — one row each. Build 126: the name is
-    # picked from a dropdown fed from the locations table, so a row
-    # with a bandwidth or remarks needs its location. A row with
-    # nothing in it is not stored.
+    # Build 124: GGC and FNA. Build 126: the name is picked from a
+    # dropdown fed from the locations table, so a row with a bandwidth
+    # or remarks needs its location. Build 127: the tables are
+    # multi-row (one row per location, like the service locations) —
+    # a row with anything in it needs its location, and a row with
+    # nothing in it is the blank row and is not stored.
     for _key, _label in (("ggc", "GGC"), ("fna", "FNA")):
-        _nm = _clean(_one(_key + "_name"))
-        _bw = _clean(_one(_key + "_bandwidth"))
-        _rm = _txt(_key + "_remarks")
-        if _bw or _rm:
+        _nms = _lst(_key + "_name")
+        _bws = _lst(_key + "_bandwidth")
+        _rms = _lst(_key + "_remarks")
+        for j in range(max(len(_nms), len(_bws), len(_rms))):
+            _nm = _clean(_pick(_nms, j))
+            _bw = _clean(_pick(_bws, j))
+            _rm = (_pick(_rms, j) or "").strip()[:2000]
+            if not any((_nm, _bw, _rm)):
+                continue
             if not _nm:
                 errors.append(f"Page 2: the {_label} row needs its location.")
                 continue
-            fmt[_key] = {"name": _nm, "bandwidth": _bw, "remarks": _rm}
+            fmt[_key].append({"name": _nm, "bandwidth": _bw, "remarks": _rm})
     # Build 125: Data Connectivity — two location columns instead of
     # one name. A row with anything in it needs its Location A, and a
     # row with a Location A needs its bandwidth. Location B is optional.

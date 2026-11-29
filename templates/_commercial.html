@@ -8,8 +8,10 @@
    + Add is manual — every cell is an input, and only a manual row
    carries a (-) outside the table. OTC and MRC/Unit are typed by
    hand; MRC is Quantity x MRC/Unit, worked out live. The Total row
-   has no borders and sums OTC and MRC. Under the table, a tickbox
-   "Include vat" with a percent box: when it is ticked, the two
+   has no borders and sums OTC and MRC. Build 127: the headings carry
+   their units — QUANTITY(Mbps), OTC(BDT), MRC/UNIT(BDT), MRC(BDT) —
+   and the table is fixed-layout with narrow OTC and MRC/Unit columns.
+   Under the table, a tickbox "Include vat" with a percent box: when it is ticked, the two
    "Total ... with vat" lines appear under it — the values are
    auto-calculated round figures and editable. Under those, the two
    "In Word" lines: the VAT-included totals in words when VAT is
@@ -21,7 +23,7 @@
   <div class="fmt-banner">COMMERCIAL DETAILS</div>
   <div class="fmt-sub"><span>PAYMENT BREAKDOWN{% if r.sof_number %} — {{ r.sof_number }}{% endif %}</span><button class="b sm" type="button" data-pay-add="{{ i }}">+ Add</button></div>
   <table class="fmt-tbl pay-tbl" data-pay-tbl="{{ i }}">
-    <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>SERVICE</th><th>LOCATION NAME</th><th>QUANTITY</th><th>OTC</th><th>MRC/UNIT</th><th>MRC</th></tr></thead>
+    <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th style="width:140px">SERVICE</th><th>LOCATION NAME</th><th style="width:125px">QUANTITY(Mbps)</th><th style="width:110px">OTC(BDT)</th><th style="width:110px">MRC/UNIT(BDT)</th><th style="width:110px">MRC(BDT)</th></tr></thead>
     <tbody>
     {% for p in r.commercial.payments %}
       <tr data-pay-row data-manual="{{ 1 if p.is_manual else 0 }}">
@@ -38,7 +40,7 @@
         {% endif %}
         <td><input class="fmt-in" name="pay_otc_{{ i }}" type="text" inputmode="decimal" value="{{ p.otc }}"></td>
         <td><input class="fmt-in" name="pay_mrc_unit_{{ i }}" type="text" inputmode="decimal" value="{{ p.mrc_unit }}"></td>
-        <td class="pay-mrc"><span class="fmt-static" data-mrc>{{ p.mrc }}</span><input type="hidden" name="pay_mrc_{{ i }}" value="{{ p.mrc }}"></td>
+        <td class="pay-mrc"><span class="fmt-static" data-mrc>{{ p.mrc }}</span><input type="hidden" name="pay_mrc_{{ i }}" value="{{ p.mrc }}" data-mrc-hid></td>
         <input type="hidden" name="pay_manual_{{ i }}" value="{{ 1 if p.is_manual else 0 }}">
       </tr>
     {% endfor %}

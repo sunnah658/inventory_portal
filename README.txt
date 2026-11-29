@@ -7518,3 +7518,21 @@ Stored with the SOF: client_sof_others gains location_name; two new tables (clie
 Tested: 393/393 client checks and 760/760 suite checks on the work copy and on a fresh extract, against real MySQL 8.0. CSS audit 0 errors, 174 defined classes. One file added (templates/_commercial.html; 134 zip entries).
 
 OPEN from this build: the erased Technical Details / Last Mile / Offnet data is still stored — say if it should be deleted or moved; the Work order file is not changeable from the SOF Edit page — say if it should be; the Commercial Details / Payment breakdown is not shown on the client page or the SOF PDF yet, and it is not editable from the SOF Edit page; the VAT-included totals are auto-calculated but editable, and changing the table or the percent recomputes them (overwriting a hand edit).
+
+146. Build 127 — Billing Mode placeholder, GGC and FNA as multi-row tables, unit headings, narrower Payment breakdown columns, and two Payment breakdown fixes (29 November 2026)
+==============================================================================================
+The Billing Mode dropdown was blank when nothing was picked. It now shows "Choose billing mode" as its placeholder. Picking Prepaid or Postpaid works as before, and leaving it blank is still allowed — Billing Mode stays optional.
+
+GGC and FNA are now proper multi-row tables, the same as the Internet table. Each has a + Add button at the top right of the table and a (-) on the left of every row. You can add as many GGC locations (or FNA locations) as you need — one row per location — and delete any row with its (-). A picked location freezes to static text once you click + Add, the same as the Internet table: to change a picked location, delete the row and add a new one. A row with anything in it needs its location ("the GGC row needs its location"). Each GGC or FNA location gets its own payment row on page 3.
+
+The headings carry their units now. On the Payment breakdown table: QUANTITY(Mbps), OTC(BDT), MRC/UNIT(BDT), MRC(BDT). On the Services page, every Bandwidth heading reads BANDWIDTH(Mbps) — Internet, GGC, FNA and Data Connectivity.
+
+The Payment breakdown columns are fixed widths now, so the OTC and MRC/Unit columns are narrow (110px) instead of stretching across the table. Service has 140px, Quantity 125px and MRC 110px, and the Location name takes the space that is left. The OTC and MRC/Unit boxes you type in are narrow too, and the Service, Location name and Quantity columns have the room.
+
+Two faults in the Payment breakdown are fixed. First, the multiply: typing a number in MRC/Unit did not work — the worked-out MRC was written back into the MRC/Unit box itself instead of into the MRC column, so the box you had just typed in jumped to the answer (typing 1 with Quantity 100 made the box read 100 and MRC read 100, instead of MRC 10,000). The MRC now goes to its own hidden field, so the box you type in keeps what you typed and the MRC column shows Quantity times MRC/Unit. Second, when a service had two locations, the merged Service cell dropped the second row's Service, so saving would fail with "a payment row needs its Service". The Service is now kept when the cell is merged, so the second row saves with its Service.
+
+No database change in this build — still 68 tables, and no new files. A SOF saved with one GGC or FNA row reads back exactly as before; a SOF with more than one of either now keeps them all, in order.
+
+Tested: 397/397 client checks and 760/760 suite checks on the work copy and on a fresh extract, against real MySQL 8.0, plus a script-level check of the multiply and the merged Service cell (14/14). CSS audit 0 errors, 174 defined classes. No new files (134 zip entries).
+
+OPEN from this build: the erased Technical Details / Last Mile / Offnet data is still stored — say if it should be deleted or moved; the Work order file is not changeable from the SOF Edit page — say if it should be; the Commercial Details / Payment breakdown is not shown on the client page or the SOF PDF yet, and it is not editable from the SOF Edit page; the VAT-included totals are auto-calculated but editable, and changing the table or the percent recomputes them (overwriting a hand edit).

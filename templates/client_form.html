@@ -199,15 +199,18 @@
   // still posts through a hidden input with the same name, in the same
   // cell, so the row order is unchanged. A frozen cell remembers which
   // kind of dropdown it was, so a cloned row can get a fresh one back.
+  // Build 127: the GGC and FNA dropdowns freeze the same way.
   function freezeRow(row){
-    row.querySelectorAll('select[data-svc-name],select[data-dc-loc]').forEach(function(sel){
+    row.querySelectorAll('select[data-svc-name],select[data-dc-loc],select[data-ggc-name],select[data-fna-name]').forEach(function(sel){
       var v=sel.value;
       if(!v)return;
       var td=sel.parentNode;
       var span=document.createElement('span');
       span.className='fmt-static';
       span.textContent=v;
-      span.setAttribute('data-frozen', sel.hasAttribute('data-svc-name')?'svc-name':'dc-loc');
+      span.setAttribute('data-frozen', sel.hasAttribute('data-svc-name')?'svc-name'
+        : sel.hasAttribute('data-dc-loc')?'dc-loc'
+        : sel.hasAttribute('data-ggc-name')?'ggc-name':'fna-name');
       var hid=document.createElement('input');
       hid.type='hidden'; hid.name=sel.name; hid.value=v;
       td.innerHTML='';
@@ -224,7 +227,9 @@
       sel.className='fmt-in';
       if(hid)sel.name=hid.name;
       if(kind==='svc-name')sel.setAttribute('data-svc-name','');
-      else sel.setAttribute('data-dc-loc','');
+      else if(kind==='dc-loc')sel.setAttribute('data-dc-loc','');
+      else if(kind==='ggc-name')sel.setAttribute('data-ggc-name','');
+      else sel.setAttribute('data-fna-name','');
       td.innerHTML='';
       td.appendChild(sel);
     });
@@ -295,8 +300,11 @@
       if(nm&&bw)rows.push({service:'Internet', location:nm, quantity:bw});
     }
     [['GGC','fmt_ggc_name_','fmt_ggc_bandwidth_'],['FNA','fmt_fna_name_','fmt_fna_bandwidth_']].forEach(function(cfg){
-      var nm=fieldVals(svc,cfg[1])[0]||'', bw=fieldVals(svc,cfg[2])[0]||'';
-      if(nm&&bw)rows.push({service:cfg[0], location:nm, quantity:bw});
+      var nms=fieldVals(svc,cfg[1]), bws=fieldVals(svc,cfg[2]);
+      for(var j=0;j<Math.max(nms.length,bws.length);j++){
+        var nm=nms[j]||'', bw=bws[j]||'';
+        if(nm&&bw)rows.push({service:cfg[0], location:nm, quantity:bw});
+      }
     });
     var dcA=fieldVals(svc,'fmt_dc_location_a_');
     var dcB=fieldVals(svc,'fmt_dc_location_b_');
@@ -345,7 +353,7 @@
     tr.appendChild(cellInput('pay_mrc_unit_'+i, mrcUnit));
     var mrcTd=document.createElement('td'); mrcTd.className='pay-mrc';
     var mrcSpan=document.createElement('span'); mrcSpan.className='fmt-static'; mrcSpan.setAttribute('data-mrc','');
-    var mrcHid=document.createElement('input'); mrcHid.type='hidden'; mrcHid.name='pay_mrc_'+i;
+    var mrcHid=document.createElement('input'); mrcHid.type='hidden'; mrcHid.name='pay_mrc_'+i; mrcHid.setAttribute('data-mrc-hid','');
     mrcTd.appendChild(mrcSpan); mrcTd.appendChild(mrcHid); tr.appendChild(mrcTd);
     var manHid=document.createElement('input'); manHid.type='hidden'; manHid.name='pay_manual_'+i; manHid.value=manual?'1':'0';
     tr.appendChild(manHid);
@@ -396,7 +404,15 @@
             if(firstSvc)firstSvc.setAttribute('rowspan', String(span));
             for(var q=runStart+1;q<idx;q++){
               var c=autoRows[q].querySelector('td:nth-child(3)');
-              if(c)c.remove();
+              if(c){
+                // Build 127: the merged cell's hidden Service input
+                // stays in the row (moved out before the cell goes),
+                // or the row would post with no Service and the save
+                // would refuse it.
+                var hid=c.querySelector('input[type="hidden"]');
+                if(hid)autoRows[q].appendChild(hid);
+                c.remove();
+              }
             }
           }
           runStart=idx;
@@ -420,7 +436,11 @@
       var mrc=Math.round(qtyNum(q?q.value:'')*numVal(u?u.value:''));
       var mrcSpan=tr.querySelector('[data-mrc]');
       if(mrcSpan)mrcSpan.textContent=mrc?money(mrc):'';
-      var mrcHid=tr.querySelector('[name^="pay_mrc_"]');
+      // Build 127: the hidden MRC input is found by its own marker,
+      // not by the pay_mrc_ name prefix — that prefix also matches
+      // the MRC/Unit box, which sits earlier in the row, and the
+      // worked-out MRC was written into the box just typed in.
+      var mrcHid=tr.querySelector('[data-mrc-hid]');
       if(mrcHid)mrcHid.value=mrc||'';
       var o=tr.querySelector('[name^="pay_otc_"]');
       totalOtc+=numVal(o?o.value:'');

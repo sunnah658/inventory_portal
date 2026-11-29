@@ -244,6 +244,7 @@ details.dt .pop{position:absolute;right:0;top:36px;z-index:15;background:var(--p
 .fmt-wo{margin:8px 0 14px}
 .fmt-wo>label{font-weight:700;font-size:12px;display:block;margin-bottom:4px}
 .fmt-wo input[type=file]{font-size:12px}
+.pay-tbl{table-layout:fixed}
 .pay-tbl td.pay-del{text-align:center}
 .pay-mrc{font-weight:700}
 .pay-total td{border:none;font-weight:700}
