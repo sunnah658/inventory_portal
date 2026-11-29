@@ -451,12 +451,18 @@ def _sof_new_text(new):
     parts = [f"{label}: {new.get(key, '')}" for key, label in _SOF_FIELD_LABELS.items() if new.get(key)]
     if new.get("file_name"):
         parts.append(f"SOF file: {new['file_name']}")
+    if new.get("work_order_file_name"):
+        parts.append(f"Work order file: {new['work_order_file_name']}")
     # Build 123: a new SOF that carries its Internet format says so —
     # the locations and service locations are the detail.
     if _format_has_data(new.get("format")):
         _f = new["format"]
         parts.append(f"Internet format: {len(_f['locations'])} location(s), "
                      f"{len(_f['service_locations'])} service location(s)")
+    # Build 126: a new SOF that carries Commercial Details says so.
+    if _commercial_has_data(new.get("commercial")):
+        _c = new["commercial"]
+        parts.append(f"Commercial details: {len(_c['payments'])} payment row(s)")
     return "New SOF — " + "; ".join(parts)
 
 
@@ -933,11 +939,16 @@ def _blank_format():
     columns, Location A and Location B) and the Others rows (build 125),
     one Technical details comment per sub-heading (build 125), the
     technical details, the last-mile rows and the offnet support
-    answers. A format with no locations and no service locations counts
-    as empty — no row is stored for it."""
+    answers. Build 126: the GGC and FNA names are picked from a
+    dropdown fed from the locations table, so they start blank — a
+    stored row keeps the name it was saved with. The technical
+    details, last-mile and offnet answers are no longer on the form,
+    but their keys stay here so a stored format still reads back and
+    a re-save never drops them. A format with no locations and no
+    service locations counts as empty — no row is stored for it."""
     return {"locations": [], "service_locations": [],
-            "ggc": {"name": "GGC", "bandwidth": "", "remarks": ""},
-            "fna": {"name": "FNA", "bandwidth": "", "remarks": ""},
+            "ggc": {"name": "", "bandwidth": "", "remarks": ""},
+            "fna": {"name": "", "bandwidth": "", "remarks": ""},
             "data_connectivity": [],
             "others": [],
             "comments": {"locations": "", "service_locations": "", "ggc": "",
@@ -972,15 +983,63 @@ def _format_has_data(fmt):
     return False
 
 
+_LEGACY_KEYS = ("bgp_peering", "as_number", "route_type", "prefix", "additional_ip",
+                "tech_other_details", "lm_protection_by", "lm_other_device",
+                "other_isp", "other_isp_details", "more_isp", "more_isp_details",
+                "off_gateway", "off_gateway_devices", "off_gateway_details",
+                "off_wifi", "off_wifi_devices", "off_wifi_details",
+                "off_lan_delivery", "off_lan_support", "off_lan_support_devices",
+                "off_lan_support_details", "off_pc", "off_pc_devices",
+                "off_pc_details", "off_other_details")
+
+
+def _format_legacy_has_data(fmt):
+    """Whether a format carries any Technical Details, Last Mile or
+    Offnet Support answer (build 126) — the sections off the form."""
+    if not fmt:
+        return False
+    if any(fmt.get(k) for k in _LEGACY_KEYS):
+        return True
+    for r in (fmt.get("last_mile") or []):
+        if any((r.get("name"), r.get("fiber"), r.get("radio"), r.get("protection"),
+                r.get("dual_pop"), r.get("interface"), r.get("media"), r.get("cstm_dvc"))):
+            return True
+    return False
+
+
+def _format_legacy(db, sof_id):
+    """The stored Technical Details, Last Mile and Offnet Support
+    answers of one SOF (build 126) — the sections off the form,
+    carried forward on a re-save so they are never wiped when the SOF
+    row is rebuilt."""
+    out = {k: "" for k in _LEGACY_KEYS}
+    out["last_mile"] = []
+    row = db.execute("SELECT * FROM client_sof_format WHERE sof_id=?", (sof_id,)).fetchone()
+    if row is None:
+        return out
+    for k in _LEGACY_KEYS:
+        out[k] = row[k] or ""
+    out["last_mile"] = [dict(name=r["name"] or "", fiber=r["fiber"] or 0, radio=r["radio"] or 0,
+                             protection=r["protection"] or 0, dual_pop=r["dual_pop"] or 0,
+                             interface=r["interface"] or "", media=r["media"] or "",
+                             cstm_dvc=r["cstm_dvc"] or "")
+                        for r in db.execute("SELECT * FROM client_sof_last_mile "
+                                           "WHERE sof_id=? ORDER BY position, id", (sof_id,)).fetchall()]
+    return out
+
+
 def _format_norm(fmt):
     """A format stripped of its blank last-mile rows (build 123): two
     formats count as the same when their filled rows and answers
     match, so a re-save that only re-renders the two blank rows is not
-    a change."""
+    a change. Build 126: the technical details, last-mile and offnet
+    answers are no longer on the form, so they are stripped from the
+    comparison too — a re-save cannot change them, and a stored answer
+    must not read as a change."""
     f = dict(fmt or {})
-    f["last_mile"] = [r for r in (fmt or {}).get("last_mile", [])
-                      if any((r.get("name"), r.get("fiber"), r.get("radio"), r.get("protection"),
-                              r.get("dual_pop"), r.get("interface"), r.get("media"), r.get("cstm_dvc")))]
+    f["last_mile"] = []
+    for _k in _LEGACY_KEYS:
+        f.pop(_k, None)
     return f
 
 
@@ -1026,8 +1085,9 @@ def _format_from_db(db, sof_id):
                                 for r in db.execute("SELECT * FROM client_sof_data_connectivity "
                                                    "WHERE sof_id=? ORDER BY position, id", (sof_id,)).fetchall()]
     # Build 125: the Others rows and the Technical details comment of
-    # each sub-heading.
-    fmt["others"] = [dict(service=r["service"] or "", service_details=r["service_details"] or "",
+    # each sub-heading. Build 126: an Others row has a Location Name.
+    fmt["others"] = [dict(location_name=r.get("location_name") or "",
+                          service=r["service"] or "", service_details=r["service_details"] or "",
                           remarks=r["remarks"] or "")
                      for r in db.execute("SELECT * FROM client_sof_others "
                                         "WHERE sof_id=? ORDER BY position, id", (sof_id,)).fetchall()]
@@ -1054,7 +1114,11 @@ def _write_format(db, sof_id, fmt):
     """Store one SOF's Internet format (build 123, build 124, build 125):
     the old rows go first, then the new ones. A SOF with no format data
     keeps no rows — a type changed away from Internet/Data drops its
-    format with it."""
+    format with it. Build 126: the Technical Details, Last Mile and
+    Offnet Support sections are off the form, so nothing new is read
+    for them — but the answers already stored for them travel in the
+    format dict (see _read_form) and are written back here, so a
+    re-save that rebuilds the SOF never wipes them."""
     db.execute("DELETE FROM client_sof_format WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_locations WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_service_locations WHERE sof_id=?", (sof_id,))
@@ -1064,27 +1128,44 @@ def _write_format(db, sof_id, fmt):
     db.execute("DELETE FROM client_sof_data_connectivity WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_others WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_section_comments WHERE sof_id=?", (sof_id,))
-    if not _format_has_data(fmt):
+    if not _format_has_data(fmt) and not _format_legacy_has_data(fmt):
         return
+    _legacy = {k: (fmt.get(k) or "") for k in _LEGACY_KEYS}
+    _lm_rows = [r for r in (fmt.get("last_mile") or [])
+                if any((r.get("name"), r.get("fiber"), r.get("radio"), r.get("protection"),
+                        r.get("dual_pop"), r.get("interface"), r.get("media"), r.get("cstm_dvc")))]
+    # The format's own row goes in whenever the SOF has a format at
+    # all — it is the marker that a format exists, and it carries the
+    # stored Technical Details, Last Mile and Offnet answers (blank
+    # for a new SOF).
     db.execute("INSERT INTO client_sof_format(sof_id,bgp_peering,as_number,route_type,prefix,additional_ip,"
                "tech_other_details,lm_protection_by,lm_other_device,other_isp,other_isp_details,"
                "more_isp,more_isp_details,off_gateway,off_gateway_devices,off_gateway_details,"
                "off_wifi,off_wifi_devices,off_wifi_details,off_lan_delivery,off_lan_support,"
                "off_lan_support_devices,off_lan_support_details,off_pc,off_pc_devices,off_pc_details,"
                "off_other_details) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-               (sof_id, fmt["bgp_peering"] or None, fmt["as_number"] or None,
-                fmt["route_type"] or None, fmt["prefix"] or None, fmt["additional_ip"] or None,
-                fmt["tech_other_details"] or None, fmt["lm_protection_by"] or None,
-                fmt["lm_other_device"] or None, fmt["other_isp"] or None,
-                fmt["other_isp_details"] or None, fmt["more_isp"] or None,
-                fmt["more_isp_details"] or None, fmt["off_gateway"] or None,
-                fmt["off_gateway_devices"] or None, fmt["off_gateway_details"] or None,
-                fmt["off_wifi"] or None, fmt["off_wifi_devices"] or None,
-                fmt["off_wifi_details"] or None, fmt["off_lan_delivery"] or None,
-                fmt["off_lan_support"] or None, fmt["off_lan_support_devices"] or None,
-                fmt["off_lan_support_details"] or None, fmt["off_pc"] or None,
-                fmt["off_pc_devices"] or None, fmt["off_pc_details"] or None,
-                fmt["off_other_details"] or None))
+               (sof_id, _legacy["bgp_peering"] or None, _legacy["as_number"] or None,
+                _legacy["route_type"] or None, _legacy["prefix"] or None,
+                _legacy["additional_ip"] or None, _legacy["tech_other_details"] or None,
+                _legacy["lm_protection_by"] or None, _legacy["lm_other_device"] or None,
+                _legacy["other_isp"] or None, _legacy["other_isp_details"] or None,
+                _legacy["more_isp"] or None, _legacy["more_isp_details"] or None,
+                _legacy["off_gateway"] or None, _legacy["off_gateway_devices"] or None,
+                _legacy["off_gateway_details"] or None, _legacy["off_wifi"] or None,
+                _legacy["off_wifi_devices"] or None, _legacy["off_wifi_details"] or None,
+                _legacy["off_lan_delivery"] or None, _legacy["off_lan_support"] or None,
+                _legacy["off_lan_support_devices"] or None,
+                _legacy["off_lan_support_details"] or None, _legacy["off_pc"] or None,
+                _legacy["off_pc_devices"] or None, _legacy["off_pc_details"] or None,
+                _legacy["off_other_details"] or None))
+    for i, r in enumerate(_lm_rows):
+        db.execute("INSERT INTO client_sof_last_mile(sof_id,position,name,fiber,radio,protection,dual_pop,"
+                   "interface,media,cstm_dvc) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (sof_id, i, r["name"] or None, 1 if r["fiber"] else 0, 1 if r["radio"] else 0,
+                    1 if r["protection"] else 0, 1 if r["dual_pop"] else 0,
+                    r["interface"] or None, r["media"] or None, r["cstm_dvc"] or None))
+    if not _format_has_data(fmt):
+        return
     for i, r in enumerate(fmt["locations"]):
         db.execute("INSERT INTO client_sof_locations(sof_id,position,name,address,coordinates) "
                    "VALUES (?,?,?,?,?)",
@@ -1094,16 +1175,17 @@ def _write_format(db, sof_id, fmt):
                    "VALUES (?,?,?,?,?)",
                    (sof_id, i, r["name"] or None, r["bandwidth"] or None, r.get("remarks") or None))
     # Build 124: the GGC and FNA rows (one each, stored only when filled)
-    # and the Data Connectivity rows.
+    # and the Data Connectivity rows. Build 126: the GGC and FNA names
+    # are the location the user picked, not the fixed "GGC"/"FNA".
     _g = fmt.get("ggc") or {}
     if _g.get("bandwidth") or _g.get("remarks"):
         db.execute("INSERT INTO client_sof_ggc(sof_id,position,name,bandwidth,remarks) VALUES (?,?,?,?,?)",
-                   (sof_id, 0, _g.get("name") or "GGC", _g.get("bandwidth") or None,
+                   (sof_id, 0, _g.get("name") or None, _g.get("bandwidth") or None,
                     _g.get("remarks") or None))
     _g = fmt.get("fna") or {}
     if _g.get("bandwidth") or _g.get("remarks"):
         db.execute("INSERT INTO client_sof_fna(sof_id,position,name,bandwidth,remarks) VALUES (?,?,?,?,?)",
-                   (sof_id, 0, _g.get("name") or "FNA", _g.get("bandwidth") or None,
+                   (sof_id, 0, _g.get("name") or None, _g.get("bandwidth") or None,
                     _g.get("remarks") or None))
     for i, r in enumerate(fmt.get("data_connectivity") or []):
         db.execute("INSERT INTO client_sof_data_connectivity(sof_id,position,name,location_a,location_b,"
@@ -1111,25 +1193,232 @@ def _write_format(db, sof_id, fmt):
                    (sof_id, i, r.get("location_a") or None, r.get("location_a") or None,
                     r.get("location_b") or None, r["bandwidth"] or None, r.get("remarks") or None))
     # Build 125: the Others rows and the filled Technical details
-    # comments (a blank comment leaves no row).
+    # comments (a blank comment leaves no row). Build 126: an Others
+    # row has a Location Name.
     for i, r in enumerate(fmt.get("others") or []):
-        db.execute("INSERT INTO client_sof_others(sof_id,position,service,service_details,remarks) "
-                   "VALUES (?,?,?,?,?)",
-                   (sof_id, i, r["service"] or None, r.get("service_details") or None,
-                    r.get("remarks") or None))
+        db.execute("INSERT INTO client_sof_others(sof_id,position,location_name,service,service_details,remarks) "
+                   "VALUES (?,?,?,?,?,?)",
+                   (sof_id, i, r.get("location_name") or None, r["service"] or None,
+                    r.get("service_details") or None, r.get("remarks") or None))
     for _key, _comment in (fmt.get("comments") or {}).items():
         if _comment:
             db.execute("INSERT INTO client_sof_section_comments(sof_id,section_key,comment) "
                        "VALUES (?,?,?)", (sof_id, _key, _comment))
-    for i, r in enumerate(fmt["last_mile"]):
-        if not any((r["name"], r["fiber"], r["radio"], r["protection"], r["dual_pop"],
-                    r["interface"], r["media"], r["cstm_dvc"])):
+
+
+# ---------------------------------------------------------------- Commercial Details (build 126)
+def _money_num(v):
+    """A typed amount as a number (commas stripped) — None when it is
+    not a number at all, so a bad OTC or MRC/Unit can be refused."""
+    try:
+        return float(str(v or "").replace(",", "").strip())
+    except (ValueError, AttributeError):
+        return None
+
+
+_ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+         "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen",
+         "Eighteen", "Nineteen"]
+_TENS = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"]
+
+
+def _pay_words(n):
+    """A whole amount in words, the portal's amount-in-words style
+    (Thousand / Million) with "Taka Only" — the same words the invoice
+    and request PDFs use for BDT."""
+    def _w(m):
+        if m == 0:
+            return "Zero"
+        if m < 20:
+            return _ONES[m]
+        if m < 100:
+            return _TENS[m // 10] + ("-" + _ONES[m % 10] if m % 10 else "")
+        if m < 1000:
+            return _ONES[m // 100] + " Hundred" + (" " + _w(m % 100) if m % 100 else "")
+        if m < 1000000:
+            return _w(m // 1000) + " Thousand" + (" " + _w(m % 1000) if m % 1000 else "")
+        return _w(m // 1000000) + " Million" + (" " + _w(m % 1000000) if m % 1000000 else "")
+    return _w(int(round(abs(n or 0)))) + " Taka Only"
+
+
+def _blank_commercial():
+    """One SOF's Commercial Details, empty (build 126): the Payment
+    breakdown rows and the VAT settings. The totals and the words are
+    worked out from the rows, never typed."""
+    return {"payments": [], "include_vat": 0, "vat_percent": "",
+            "total_otc_vat": "", "total_mrc_vat": "",
+            "total_otc": "", "total_mrc": "", "words_otc": "", "words_mrc": ""}
+
+
+def _commercial_totals(c):
+    """Work out a commercial dict's totals and words in place: the
+    table's OTC and MRC sums, the VAT-included totals when VAT is
+    ticked (a whole number), and the In Word lines — the VAT-included
+    totals in words when VAT is ticked, the table totals in words when
+    it is not."""
+    c = c or _blank_commercial()
+    total_otc = sum(_money_num(p.get("otc")) or 0 for p in c.get("payments") or [])
+    total_mrc = sum(_money_num(p.get("mrc")) or 0 for p in c.get("payments") or [])
+    c["total_otc"] = f"{total_otc:,.0f}" if total_otc else ""
+    c["total_mrc"] = f"{total_mrc:,.0f}" if total_mrc else ""
+    vat_otc = _money_num(c.get("total_otc_vat"))
+    vat_mrc = _money_num(c.get("total_mrc_vat"))
+    if c.get("include_vat"):
+        pct = _money_num(c.get("vat_percent")) or 0
+        if vat_otc is None:
+            vat_otc = round(total_otc * (1 + pct / 100))
+            c["total_otc_vat"] = f"{vat_otc:,.0f}" if vat_otc else ""
+        if vat_mrc is None:
+            vat_mrc = round(total_mrc * (1 + pct / 100))
+            c["total_mrc_vat"] = f"{vat_mrc:,.0f}" if vat_mrc else ""
+    c["words_otc"] = _pay_words(vat_otc if c.get("include_vat") else total_otc)
+    c["words_mrc"] = _pay_words(vat_mrc if c.get("include_vat") else total_mrc)
+    return c
+
+
+def _commercial_has_data(c):
+    if not c:
+        return False
+    if c.get("payments"):
+        return True
+    return bool(c.get("include_vat") or c.get("vat_percent")
+                or c.get("total_otc_vat") or c.get("total_mrc_vat"))
+
+
+def _commercial_norm(c):
+    """A commercial dict stripped to what the user sets, for the change
+    check: the payment rows and the VAT settings. The worked-out
+    totals and words are not compared — they follow the rows."""
+    c = c or _blank_commercial()
+    return {"payments": [{"service": p.get("service") or "", "location_name": p.get("location_name") or "",
+                          "quantity": p.get("quantity") or "", "otc": p.get("otc") or "",
+                          "mrc_unit": p.get("mrc_unit") or "", "mrc": p.get("mrc") or "",
+                          "is_manual": 1 if p.get("is_manual") else 0}
+                         for p in c.get("payments") or []],
+            "include_vat": 1 if c.get("include_vat") else 0,
+            "vat_percent": c.get("vat_percent") or "",
+            "total_otc_vat": c.get("total_otc_vat") or "",
+            "total_mrc_vat": c.get("total_mrc_vat") or ""}
+
+
+def _commercial_from_db(db, sof_id):
+    """The stored Commercial Details of one SOF (build 126): the
+    Payment breakdown rows in position order and the VAT settings."""
+    c = _blank_commercial()
+    c["payments"] = [dict(service=r["service"] or "", location_name=r["location_name"] or "",
+                          quantity=r["quantity"] or "",
+                          otc=(f"{r['otc']:,.0f}" if r["otc"] is not None else ""),
+                          mrc_unit=(f"{r['mrc_unit']:,.0f}" if r["mrc_unit"] is not None else ""),
+                          mrc=(f"{r['mrc']:,.0f}" if r["mrc"] is not None else ""),
+                          is_manual=1 if r["is_manual"] else 0)
+                     for r in db.execute("SELECT * FROM client_sof_payment "
+                                        "WHERE sof_id=? ORDER BY position, id", (sof_id,)).fetchall()]
+    row = db.execute("SELECT * FROM client_sof_commercial WHERE sof_id=?", (sof_id,)).fetchone()
+    if row:
+        c["include_vat"] = 1 if row["include_vat"] else 0
+        c["vat_percent"] = (f"{row['vat_percent']:g}" if row["vat_percent"] is not None else "")
+        c["total_otc_vat"] = (f"{row['total_otc_vat']:,.0f}" if row["total_otc_vat"] is not None else "")
+        c["total_mrc_vat"] = (f"{row['total_mrc_vat']:,.0f}" if row["total_mrc_vat"] is not None else "")
+    return _commercial_totals(c)
+
+
+def _write_commercial(db, sof_id, c):
+    """Store one SOF's Commercial Details (build 126): the old rows go
+    first, then the new ones. A SOF with no payment rows and no VAT
+    keeps no rows."""
+    db.execute("DELETE FROM client_sof_payment WHERE sof_id=?", (sof_id,))
+    db.execute("DELETE FROM client_sof_commercial WHERE sof_id=?", (sof_id,))
+    if not _commercial_has_data(c):
+        return
+    for i, p in enumerate(c.get("payments") or []):
+        db.execute("INSERT INTO client_sof_payment(sof_id,position,service,location_name,quantity,otc,"
+                   "mrc_unit,mrc,is_manual) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (sof_id, i, p.get("service") or None, p.get("location_name") or None,
+                    p.get("quantity") or None, _money_num(p.get("otc")),
+                    _money_num(p.get("mrc_unit")), _money_num(p.get("mrc")),
+                    1 if p.get("is_manual") else 0))
+    db.execute("INSERT INTO client_sof_commercial(sof_id,include_vat,vat_percent,total_otc_vat,total_mrc_vat) "
+               "VALUES (?,?,?,?,?)",
+               (sof_id, 1 if c.get("include_vat") else 0,
+                _money_num(c.get("vat_percent")), _money_num(c.get("total_otc_vat")),
+                _money_num(c.get("total_mrc_vat"))))
+
+
+def _qty_num(q):
+    """The number in a Quantity ("100 Mbps" -> 100) — the MRC maths
+    uses the number, not the unit."""
+    m = re.search(r"[\d,]+(\.\d+)?", str(q or ""))
+    return float(m.group(0).replace(",", "")) if m else 0
+
+
+def _read_commercial(f, i, errors):
+    """Read one service's Commercial Details from the posted form
+    (build 126). `i` is the service's index — the payment fields are
+    named pay_*_<i>. A row with anything in it needs its Service and
+    its Location name; OTC and MRC/Unit must be numbers when filled.
+    MRC is worked out here from the Quantity and MRC/Unit, a whole
+    number — the posted MRC is never trusted. The VAT-included totals
+    are the values the user left in the boxes (they are editable), and
+    a missing one is worked out from the table totals and the percent.
+    Returns the commercial dict, with its totals and words."""
+    c = _blank_commercial()
+
+    def _lst(name):
+        return f.getlist(f"pay_{name}_{i}")
+
+    def _pick(vals, j):
+        return vals[j] if j < len(vals) else ""
+    _svcs = _lst("service")
+    _locs = _lst("location")
+    _qtys = _lst("quantity")
+    _otcs = _lst("otc")
+    _units = _lst("mrc_unit")
+    _mans = _lst("manual")
+    for j in range(max(len(_svcs), len(_locs), len(_qtys), len(_otcs), len(_units))):
+        _sv = _clean(_pick(_svcs, j))
+        _lc = _clean(_pick(_locs, j))
+        _qt = _clean(_pick(_qtys, j))
+        _ot = (_pick(_otcs, j) or "").strip()
+        _un = (_pick(_units, j) or "").strip()
+        if not any((_sv, _lc, _qt, _ot, _un)):
             continue
-        db.execute("INSERT INTO client_sof_last_mile(sof_id,position,name,fiber,radio,protection,dual_pop,"
-                   "interface,media,cstm_dvc) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                   (sof_id, i, r["name"] or None, 1 if r["fiber"] else 0, 1 if r["radio"] else 0,
-                    1 if r["protection"] else 0, 1 if r["dual_pop"] else 0,
-                    r["interface"] or None, r["media"] or None, r["cstm_dvc"] or None))
+        if not _sv:
+            errors.append("Page 3: a payment row needs its Service.")
+            continue
+        if not _lc:
+            errors.append(f"Page 3: the payment row for {_sv} needs its Location name.")
+            continue
+        _otc = _money_num(_ot) if _ot else None
+        _unit = _money_num(_un) if _un else None
+        if _ot and _otc is None:
+            errors.append(f"Page 3: the OTC of {_sv} ({_lc}) must be a number.")
+            continue
+        if _un and _unit is None:
+            errors.append(f"Page 3: the MRC/Unit of {_sv} ({_lc}) must be a number.")
+            continue
+        _mrc = round(_qty_num(_qt) * (_unit or 0)) if _un else 0
+        c["payments"].append({"service": _sv, "location_name": _lc, "quantity": _qt,
+                              "otc": f"{_otc:,.0f}" if _otc is not None else "",
+                              "mrc_unit": f"{_unit:,.0f}" if _unit is not None else "",
+                              "mrc": f"{_mrc:,.0f}" if _mrc else "",
+                              "is_manual": 1 if (_pick(_mans, j) or "").strip() == "1" else 0})
+    c["include_vat"] = 1 if f.get(f"pay_include_vat_{i}") else 0
+    _pct = (f.get(f"pay_vat_pct_{i}") or "").strip()
+    if _pct and _money_num(_pct) is None:
+        errors.append("Page 3: the VAT percent must be a number.")
+        _pct = ""
+    c["vat_percent"] = _pct
+    _vo = (f.get(f"pay_vat_otc_{i}") or "").strip()
+    _vm = (f.get(f"pay_vat_mrc_{i}") or "").strip()
+    if _vo and _money_num(_vo) is None:
+        errors.append("Page 3: the Total OTC with VAT must be a number.")
+        _vo = ""
+    if _vm and _money_num(_vm) is None:
+        errors.append("Page 3: the Total MRC with VAT must be a number.")
+        _vm = ""
+    c["total_otc_vat"] = _vo
+    c["total_mrc_vat"] = _vm
+    return _commercial_totals(c)
 
 
 def _blank_contact():
@@ -1320,14 +1609,15 @@ def _apply_contacts(db, cid, staged):
 def _read_sof_format(f, i, errors):
     """Read one service's Internet format from the posted form (build 123).
     `i` is the service's index — the format fields are named fmt_*_<i>.
-    The Yes/No answers and the route type are radio groups, so each is
-    one value; the two Add tables are parallel lists, one row per entry.
-    The last-mile checkboxes carry their row number as the value, so an
-    unticked box in the first row cannot shift the second row's answer.
-    A row with nothing in it is the blank row and is ignored; a row with
-    some fields filled must have its name. The format needs at least one
-    location and one service location — a SOF with no location to connect
-    and no service to deliver is not a service. Returns the format dict."""
+    The two Add tables are parallel lists, one row per entry. A row with
+    nothing in it is the blank row and is ignored; a row with some fields
+    filled must have its name. The format needs at least one location
+    and one service location — a SOF with no location to connect and no
+    service to deliver is not a service. Build 126: the GGC and FNA
+    names are picked from a dropdown, an Others row has a Location
+    Name, and the Technical Details, Last Mile and Offnet Support
+    sections are off the form — nothing is read for them, and the
+    stored answers stay in the database. Returns the format dict."""
     fmt = _blank_format()
 
     def _lst(name):
@@ -1339,20 +1629,6 @@ def _read_sof_format(f, i, errors):
     def _txt(name):
         return _one(name)[:2000]
 
-    def _pick1(name, options, label):
-        v = _one(name)
-        if v and v not in options:
-            errors.append(f"Page 2: the {label} answer does not look right.")
-            return ""
-        return v
-
-    def _checked(name):
-        out = set()
-        for v in _lst(name):
-            if str(v).isdigit():
-                out.add(int(v))
-        return out
-
     _names = _lst("loc_name")
     _addrs = _lst("loc_address")
     _coords = _lst("loc_coords")
@@ -1363,7 +1639,7 @@ def _read_sof_format(f, i, errors):
         if not any((_nm, _ad, _co)):
             continue
         if not _nm:
-            errors.append(f"Page 2: a location to be connected needs its name.")
+            errors.append("Page 2: a location to be connected needs its name.")
             continue
         fmt["locations"].append({"name": _nm, "address": _ad, "coordinates": _co})
     _snames = _lst("svc_name")
@@ -1386,13 +1662,19 @@ def _read_sof_format(f, i, errors):
         errors.append("Page 2: add at least one location to be connected.")
     if not fmt["service_locations"]:
         errors.append("Page 2: add at least one service location.")
-    # Build 124: GGC and FNA — one row each, the name fixed. A row with
-    # a bandwidth or remarks is stored; an empty row is not.
+    # Build 124: GGC and FNA — one row each. Build 126: the name is
+    # picked from a dropdown fed from the locations table, so a row
+    # with a bandwidth or remarks needs its location. A row with
+    # nothing in it is not stored.
     for _key, _label in (("ggc", "GGC"), ("fna", "FNA")):
+        _nm = _clean(_one(_key + "_name"))
         _bw = _clean(_one(_key + "_bandwidth"))
         _rm = _txt(_key + "_remarks")
         if _bw or _rm:
-            fmt[_key] = {"name": _label, "bandwidth": _bw, "remarks": _rm}
+            if not _nm:
+                errors.append(f"Page 2: the {_label} row needs its location.")
+                continue
+            fmt[_key] = {"name": _nm, "bandwidth": _bw, "remarks": _rm}
     # Build 125: Data Connectivity — two location columns instead of
     # one name. A row with anything in it needs its Location A, and a
     # row with a Location A needs its bandwidth. Location B is optional.
@@ -1416,83 +1698,30 @@ def _read_sof_format(f, i, errors):
         fmt["data_connectivity"].append({"location_a": _a, "location_b": _b,
                                          "bandwidth": _bw, "remarks": _rm})
     # Build 125: Others — a row with anything in it needs its Service.
+    # Build 126: a row has a Location Name (plain text) after SL.
+    _oloc = _lst("oth_location")
     _osvc = _lst("oth_service")
     _odet = _lst("oth_details")
     _orm = _lst("oth_remarks")
-    for j in range(max(len(_osvc), len(_odet), len(_orm))):
+    for j in range(max(len(_oloc), len(_osvc), len(_odet), len(_orm))):
+        _lc = _clean(_pick(_oloc, j))
         _sv = _clean(_pick(_osvc, j))
         _dt = (_pick(_odet, j) or "").strip()[:2000]
         _rm = (_pick(_orm, j) or "").strip()[:2000]
-        if not any((_sv, _dt, _rm)):
+        if not any((_lc, _sv, _dt, _rm)):
             continue
         if not _sv:
             errors.append("Page 2: an Others row needs its Service.")
             continue
-        fmt["others"].append({"service": _sv, "service_details": _dt, "remarks": _rm})
+        fmt["others"].append({"location_name": _lc, "service": _sv,
+                              "service_details": _dt, "remarks": _rm})
     # Build 125: one Technical details comment per sub-heading.
     for _key in ("locations", "service_locations", "ggc", "fna", "data_connectivity", "others"):
         fmt["comments"][_key] = _txt("comment_" + _key)
-    fmt["bgp_peering"] = _pick1("bgp", ("yes", "no"), "BGP peering")
-    fmt["as_number"] = _clean(_one("as_number"))
-    fmt["route_type"] = _pick1("route", ("default", "partial", "full"), "route type")
-    fmt["prefix"] = _clean(_one("prefix"))
-    fmt["additional_ip"] = _clean(_one("additional_ip"))
-    if fmt["additional_ip"] and not fmt["additional_ip"].isdigit():
-        errors.append("Page 2: the total number of IP required must be a number.")
-        fmt["additional_ip"] = ""
-    fmt["tech_other_details"] = _txt("tech_other_details")
-    _lm_names = _lst("lm_name")
-    _lm_iface = _lst("lm_interface")
-    _lm_media = _lst("lm_media")
-    _lm_cstm = _lst("lm_cstm")
-    _fiber = _checked("lm_fiber")
-    _radio = _checked("lm_radio")
-    _prot = _checked("lm_protection")
-    _dual = _checked("lm_dual_pop")
-    _lm_rows = []
-    for j in range(max(len(_lm_names), len(_lm_iface), len(_lm_media), len(_lm_cstm),
-                       len(_fiber), len(_radio), len(_prot), len(_dual))):
-        _nm = _clean(_pick(_lm_names, j))
-        _iface = _clean(_pick(_lm_iface, j))
-        _media = _clean(_pick(_lm_media, j))
-        _cstm = _clean(_pick(_lm_cstm, j))
-        _row = {"name": _nm, "fiber": 1 if j in _fiber else 0, "radio": 1 if j in _radio else 0,
-                "protection": 1 if j in _prot else 0, "dual_pop": 1 if j in _dual else 0,
-                "interface": _iface, "media": _media, "cstm_dvc": _cstm}
-        if not any((_nm, _row["fiber"], _row["radio"], _row["protection"], _row["dual_pop"],
-                    _iface, _media, _cstm)):
-            continue
-        if _iface and _iface not in ("FE", "GE", "OTHER"):
-            errors.append("Page 2: the last-mile interface must be FE, GE or OTHER.")
-            _row["interface"] = ""
-        if _media and _media not in ("OPT", "ETH"):
-            errors.append("Page 2: the last-mile media must be OPT or ETH.")
-            _row["media"] = ""
-        if not _nm:
-            errors.append("Page 2: a last-mile row needs its name.")
-            continue
-        _lm_rows.append(_row)
-    fmt["last_mile"] = _lm_rows if _lm_rows else _blank_format()["last_mile"]
-    fmt["lm_protection_by"] = _pick1("lm_by", ("hrc", "customer"), "last-mile protection")
-    fmt["lm_other_device"] = _txt("lm_other_device")
-    fmt["other_isp"] = _pick1("other_isp", ("yes", "no"), "other ISP")
-    fmt["other_isp_details"] = _txt("other_isp_details")
-    fmt["more_isp"] = _pick1("more_isp", ("yes", "no"), "more ISP at the same gateway")
-    fmt["more_isp_details"] = _txt("more_isp_details")
-    fmt["off_gateway"] = _pick1("off_gateway", ("yes", "no"), "configuring gateway")
-    fmt["off_gateway_devices"] = _clean(_one("off_gateway_devices"))
-    fmt["off_gateway_details"] = _txt("off_gateway_details")
-    fmt["off_wifi"] = _pick1("off_wifi", ("yes", "no"), "configuring WiFi")
-    fmt["off_wifi_devices"] = _clean(_one("off_wifi_devices"))
-    fmt["off_wifi_details"] = _txt("off_wifi_details")
-    fmt["off_lan_delivery"] = _pick1("off_lan_delivery", ("yes", "no"), "configuring LAN during delivery")
-    fmt["off_lan_support"] = _pick1("off_lan_support", ("yes", "no"), "configuring LAN during support")
-    fmt["off_lan_support_devices"] = _clean(_one("off_lan_support_devices"))
-    fmt["off_lan_support_details"] = _txt("off_lan_support_details")
-    fmt["off_pc"] = _pick1("off_pc", ("yes", "no"), "configuring PC / laptop")
-    fmt["off_pc_devices"] = _clean(_one("off_pc_devices"))
-    fmt["off_pc_details"] = _txt("off_pc_details")
-    fmt["off_other_details"] = _txt("off_other_details")
+    # Build 126: the Technical Details, Last Mile and Offnet Support
+    # sections are off the form, so nothing is read for them here —
+    # the answers already stored stay in the database, and the change
+    # check ignores them (see _format_norm).
     return fmt
 
 
@@ -1508,7 +1737,9 @@ def _blank_form():
                           "activation_date": "", "billing_type": "",
                           "commercial_impact_date": "", "termination_date": "",
                           "public_code": "", "custom": {},
-                          "format": _blank_format()}]}
+                          "work_order_file": "", "work_order_file_name": "",
+                          "format": _blank_format(),
+                          "commercial": _blank_commercial()}]}
 
 
 def _form_from_db(db, c):
@@ -1539,7 +1770,10 @@ def _form_from_db(db, c):
                              custom={fid: v for (tt, tid, fid), v in custom.items()
                                      if tt == "service" and tid == r["id"]},
                              file_name=(_file_info(r["sof_file"]) or {}).get("original", ""),
-                             format=_format_from_db(db, r["id"]))
+                             work_order_file=r.get("work_order_file") or "",
+                             work_order_file_name=(_file_info(r.get("work_order_file")) or {}).get("original", ""),
+                             format=_format_from_db(db, r["id"]),
+                             commercial=_commercial_from_db(db, r["id"]))
                         for r in db.execute("SELECT * FROM client_services WHERE client_id=? ORDER BY position, id",
                                             (c["id"],)).fetchall()] or _blank_form()["services"]
     return form
@@ -1746,6 +1980,16 @@ def _read_form(db, existing, am_mode=False, contacts_locked=False,
         # format yet.
         if row["service_type"] in FORMAT_TYPES:
             row["format"] = _read_sof_format(f, i, errors)
+            # Build 126: the Technical Details, Last Mile and Offnet
+            # Support answers are off the form, so an existing SOF's
+            # stored answers travel in the format dict — a re-save
+            # that rebuilds the SOF writes them back instead of
+            # wiping them.
+            if sid:
+                row["format"].update(_format_legacy(db, sid))
+        # Build 126: every SOF carries its Commercial Details — the
+        # Payment breakdown and the VAT lines on page 3.
+        row["commercial"] = _read_commercial(f, i, errors)
         if bad_day:
             errors.append(f"Page 2: the activation date of service {n} does not look right.")
         if bad_bt:
@@ -1781,6 +2025,26 @@ def _read_form(db, existing, am_mode=False, contacts_locked=False,
         # SOF's own Edit page.
         row["file_json"] = old_file if sid else None
         row["file_name"] = (_file_info(old_file) or {}).get("original", "") if sid and old_file else ""
+        # Build 126: the Work order file IS uploaded on the Services
+        # page — a new upload replaces the one the SOF already has, and
+        # an existing SOF with no new upload keeps its file. The file
+        # is optional. A file saved here is removed again when the
+        # form comes back with errors.
+        _old_wo = existing[sid].get("work_order_file") if sid else None
+        _wo = request.files.get(f"work_order_file_{i}")
+        row["work_order_file"] = _old_wo
+        row["work_order_file_name"] = (_file_info(_old_wo) or {}).get("original", "") if _old_wo else ""
+        if _wo and _wo.filename:
+            _dept = db.execute("SELECT * FROM departments WHERE id=?", (g.user["department_id"],)).fetchone()
+            _wo_json, _wo_err = routes_deptdb._save_ddb_file(_wo, _dept)
+            if _wo_err:
+                errors.append(_wo_err)
+            else:
+                row["work_order_file"] = _wo_json
+                row["work_order_file_name"] = (_file_info(_wo_json) or {}).get("original", "")
+                saved_new.append((_file_info(_wo_json) or {}).get("stored"))
+                if _old_wo:
+                    delete_old.append((_file_info(_old_wo) or {}).get("stored"))
         services.append(row)
     for sid, old in existing.items():                    # a service row the user deleted from the form
         if sid not in used_old and old["sof_file"]:
@@ -1824,12 +2088,13 @@ def _write_children(db, cid, contacts, services, custom1):
         code = r.get("public_code") or new_random_code_text(db)
         old = old_sof.get(r["id"]) if r.get("id") else None
         nid = db.execute("INSERT INTO client_services(client_id,position,sof_number,service,service_type,"
-                         "billing_type,service_description,details,sof_file,activation_date,termination_date,"
+                         "billing_type,service_description,details,sof_file,work_order_file,activation_date,termination_date,"
                          "commercial_impact_date,termination_reason,status,public_code) "
-                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (cid, i, r["sof_number"], r["service"], r["service_type"],
                           r.get("billing_type") or (old.get("billing_type") if old else None),
                           r["service_description"] or None, r["details"] or None, r.get("file_json"),
+                          r.get("work_order_file") or (old.get("work_order_file") if old else None),
                           r.get("activation_date") or None,
                           # Build 124: the Dates block posts the commercial
                           # impact and service end dates now — a blank box
@@ -1842,6 +2107,8 @@ def _write_children(db, cid, contacts, services, custom1):
         # Build 123: the SOF's Internet format goes with it — the old
         # rows are gone with the rebuilt SOF, so only the new ones land.
         _write_format(db, nid, r.get("format"))
+        # Build 126: the SOF's Commercial Details go with it too.
+        _write_commercial(db, nid, r.get("commercial"))
         # Build 112: the SOF's file joins its file history — the first
         # file, and the one each rebuild carries.
         if r.get("file_json"):
@@ -2067,9 +2334,14 @@ def _edit_services(db, c, roles):
                        # set is part of the new SOF.
                        # Build 123: its Internet format travels with it
                        # (a staged new SOF is approved from this JSON).
+                       # Build 126: its Commercial Details and its Work
+                       # order file travel with it too.
                        "activation_date": row.get("activation_date") or "",
                        "sof_file": row.get("file_json"), "file_name": row.get("file_name") or "",
-                       "format": row.get("format") or _blank_format()}
+                       "work_order_file": row.get("work_order_file"),
+                       "work_order_file_name": row.get("work_order_file_name") or "",
+                       "format": row.get("format") or _blank_format(),
+                       "commercial": row.get("commercial") or _blank_commercial()}
                 if portal_admin:
                     pos = db.execute("SELECT COALESCE(MAX(position), -1)+1 FROM client_services WHERE client_id=?",
                                      (cid,)).fetchone()[0]
@@ -2079,13 +2351,14 @@ def _edit_services(db, c, roles):
                     # Dates form on the client page).
                     _st = "activated" if row.get("activation_date") else "pending"
                     _nid = db.execute("INSERT INTO client_services(client_id,position,sof_number,service,service_type,"
-                                      "billing_type,service_description,details,sof_file,activation_date,"
+                                      "billing_type,service_description,details,sof_file,work_order_file,activation_date,"
                                       "termination_date,commercial_impact_date,public_code,status) "
-                                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                       (cid, pos, new["sof_number"], new["service"], new["service_type"],
                                        new["billing_type"] or None,
                                        new["service_description"] or None, new["details"] or None,
-                                       row.get("file_json"), row.get("activation_date") or None,
+                                       row.get("file_json"), row.get("work_order_file"),
+                                       row.get("activation_date") or None,
                                        new["termination_date"] or None, new["commercial_impact_date"] or None,
                                        new_random_code_text(db), _st)).lastrowid
                     # Build 112: the file joins the SOF's file history.
@@ -2093,6 +2366,8 @@ def _edit_services(db, c, roles):
                         _record_sof_file(db, _nid, row["file_json"], None, g.user["id"])
                     # Build 123: the SOF's Internet format goes with it.
                     _write_format(db, _nid, row.get("format"))
+                    # Build 126: its Commercial Details go with it too.
+                    _write_commercial(db, _nid, row.get("commercial"))
                     _history(db, cid, g.user, f"SOF {new['sof_number']} added by the portal admin",
                              "Activated." if _st == "activated" else "Pending — set its activation date from the Dates form.")
                 else:
@@ -2124,6 +2399,11 @@ def _edit_services(db, c, roles):
             if (row.get("file_json") or None) != (old["sof_file"] or None):
                 diff = (diff + "; SOF file: replaced" if diff != "No fields changed."
                         else "SOF file: replaced")
+            # Build 126: a Work order file replaced on an existing SOF
+            # counts as a change too.
+            if (row.get("work_order_file") or None) != (old.get("work_order_file") or None):
+                diff = (diff + "; Work order file: replaced" if diff != "No fields changed."
+                        else "Work order file: replaced")
             # Build 123: a format filled in (or changed) on an existing
             # SOF counts as a change too, even when no SOF field moved.
             # A row whose type is not Internet/Data carries no format on
@@ -2137,6 +2417,12 @@ def _edit_services(db, c, roles):
             if _fmt_changed:
                 diff = (diff + "; Internet format: changed" if diff != "No fields changed."
                         else "Internet format: changed")
+            # Build 126: a Commercial Details change on an existing SOF
+            # counts as a change too.
+            _cmm_changed = _commercial_norm(row.get("commercial")) != _commercial_norm(_commercial_from_db(db, sid))
+            if _cmm_changed:
+                diff = (diff + "; Commercial details: changed" if diff != "No fields changed."
+                        else "Commercial details: changed")
             if diff == "No fields changed.":
                 continue
             # One change at a time per SOF: a SOF that already has a
@@ -2151,11 +2437,12 @@ def _edit_services(db, c, roles):
                 # does on approval and on the portal admin's Edit save —
                 # a blank box keeps the old date rather than wiping it.
                 db.execute("UPDATE client_services SET sof_number=?, service=?, service_type=?, "
-                           "service_description=?, details=?, sof_file=?, activation_date=?, "
+                           "service_description=?, details=?, sof_file=?, work_order_file=?, activation_date=?, "
                            "billing_type=?, termination_date=?, commercial_impact_date=? WHERE id=?",
                            (new["sof_number"], new["service"], new["service_type"],
                             new["service_description"] or None, new["details"] or None,
                             new.get("sof_file") or old["sof_file"],
+                            row.get("work_order_file") or old.get("work_order_file"),
                             new.get("activation_date") or old["activation_date"] or None,
                             new.get("billing_type") or None,
                             new.get("termination_date") or None,
@@ -2166,6 +2453,8 @@ def _edit_services(db, c, roles):
                     _record_sof_file(db, sid, new["sof_file"], None, g.user["id"])
                 # Build 123: the SOF's Internet format goes with the change.
                 _write_format(db, sid, _fmt)
+                # Build 126: its Commercial Details go with the change too.
+                _write_commercial(db, sid, row.get("commercial"))
                 _history(db, cid, g.user, f"SOF {old['sof_number']} changed by the portal admin", diff)
             else:
                 db.execute("INSERT INTO client_sof_edits(client_id,service_id,editor_id,old_values,new_values)"
@@ -2189,6 +2478,10 @@ def _edit_services(db, c, roles):
         db.rollback()
         _remove_files(saved_new)
         raise
+    # Build 126: a file a replaced work order (or a deleted service)
+    # left behind goes now that the save landed — the edit-client
+    # route already does this, Add services did not.
+    _remove_files(delete_old)
     if skipped:
         flash(f"SOF {', '.join(skipped)} already has a change in flight — that change was left alone.", "error")
     if portal_admin:
@@ -2880,15 +3173,17 @@ def sof_edit_approve(cid, eid):
         # Build 110: a SOF the account manager added carries the activation
         # date he set and the SOF file he uploaded — Revenue Assurance does
         # not set the date fresh, it may only change it later in the flow.
-        # Build 124: its Dates block travels with it too.
+        # Build 124: its Dates block travels with it too. Build 126: its
+        # Work order file travels with it too.
         nid = db.execute("INSERT INTO client_services(client_id,position,sof_number,service,service_type,"
-                         "billing_type,service_description,details,sof_file,activation_date,"
+                         "billing_type,service_description,details,sof_file,work_order_file,activation_date,"
                          "termination_date,commercial_impact_date,public_code,status) "
-                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')",
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')",
                          (cid, pos, new["sof_number"], new["service"], new["service_type"],
                           new.get("billing_type") or None,
                           new["service_description"] or None, new["details"] or None,
-                          new.get("sof_file"), new.get("activation_date") or None,
+                          new.get("sof_file"), new.get("work_order_file"),
+                          new.get("activation_date") or None,
                           new.get("termination_date") or None, new.get("commercial_impact_date") or None,
                           new_random_code_text(db))).lastrowid
         db.execute("UPDATE client_sof_edits SET service_id=? WHERE id=?", (nid, eid))
@@ -2897,6 +3192,8 @@ def sof_edit_approve(cid, eid):
             _record_sof_file(db, nid, new["sof_file"], eid, edit["editor_id"])
         # Build 123: the new SOF's Internet format lands with it.
         _write_format(db, nid, new.get("format"))
+        # Build 126: its Commercial Details land with it too.
+        _write_commercial(db, nid, new.get("commercial"))
     if new.get("contacts") is not None:
         _apply_contacts(db, cid, new["contacts"])
     db.execute("UPDATE client_sof_edits SET status='approved', decided_by=?, "
@@ -2939,16 +3236,23 @@ def sof_edit_reject(cid, eid):
     db.execute("UPDATE client_sof_edits SET status='rejected', reason=?, decided_by=?, "
                "decided_at=datetime('now','localtime') WHERE id=?", (reason, g.user["id"], eid))
     orphan = None
+    orphans = []
     if edit["service_id"]:
         # Back to the state the SOF had before the account manager saved
         # the change — usually activated.
         db.execute("UPDATE client_services SET status=? WHERE id=? AND client_id=?",
                    (old.get("status") or "activated", edit["service_id"], cid))
-        row = db.execute("SELECT sof_file FROM client_services WHERE id=?", (edit["service_id"],)).fetchone()
+        row = db.execute("SELECT sof_file, work_order_file FROM client_services WHERE id=?", (edit["service_id"],)).fetchone()
         if new.get("sof_file") and (not row or new["sof_file"] != row["sof_file"]):
             orphan = (_file_info(new["sof_file"]) or {}).get("stored")
+        # Build 126: a staged Work order file the change carried is
+        # removed too when the change is rejected.
+        if new.get("work_order_file") and (not row or new["work_order_file"] != (row["work_order_file"] or None)):
+            orphans.append((_file_info(new["work_order_file"]) or {}).get("stored"))
     elif new.get("sof_file"):
         orphan = (_file_info(new["sof_file"]) or {}).get("stored")
+        if new.get("work_order_file"):
+            orphans.append((_file_info(new["work_order_file"]) or {}).get("stored"))
     _history(db, cid, g.user, f"SOF {num} change rejected", reason)
     log(db, "client_sof_reject", f"{client_no(c)} {c['client_name']} {num}")
     notify(db, {edit["editor_id"]},
@@ -2957,6 +3261,8 @@ def sof_edit_reject(cid, eid):
     db.commit()
     if orphan:
         _remove_files([orphan])
+    if orphans:
+        _remove_files([o for o in orphans if o])
     flash(f"SOF {num} change rejected. The account manager was told why.", "ok")
     return redirect(_link(cid))
 

@@ -1,0 +1,58 @@
+{# Build 126: one service's Commercial Details. `commercial_body(i, r)`
+   renders the Payment breakdown table and the VAT lines for one
+   service section; `i` is the service's index, so the payment fields
+   are named pay_*_<i>. The Service, Location name and Quantity of an
+   auto row come from the Services page (the sub-heading's table, its
+   location column, its Bandwidth column) and are shown as static
+   text with a hidden input, so they post; a row the user adds with
+   + Add is manual — every cell is an input, and only a manual row
+   carries a (-) outside the table. OTC and MRC/Unit are typed by
+   hand; MRC is Quantity x MRC/Unit, worked out live. The Total row
+   has no borders and sums OTC and MRC. Under the table, a tickbox
+   "Include vat" with a percent box: when it is ticked, the two
+   "Total ... with vat" lines appear under it — the values are
+   auto-calculated round figures and editable. Under those, the two
+   "In Word" lines: the VAT-included totals in words when VAT is
+   ticked, the table totals in words when it is not. The merged
+   Service cell (one service over several locations) is set by the
+   page's script when it rebuilds the auto rows from the Services
+   page, so the server renders one Service cell per row. #}
+{% macro commercial_body(i, r) %}
+  <div class="fmt-banner">COMMERCIAL DETAILS</div>
+  <div class="fmt-sub"><span>PAYMENT BREAKDOWN{% if r.sof_number %} — {{ r.sof_number }}{% endif %}</span><button class="b sm" type="button" data-pay-add="{{ i }}">+ Add</button></div>
+  <table class="fmt-tbl pay-tbl" data-pay-tbl="{{ i }}">
+    <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>SERVICE</th><th>LOCATION NAME</th><th>QUANTITY</th><th>OTC</th><th>MRC/UNIT</th><th>MRC</th></tr></thead>
+    <tbody>
+    {% for p in r.commercial.payments %}
+      <tr data-pay-row data-manual="{{ 1 if p.is_manual else 0 }}">
+        <td class="pay-del">{% if p.is_manual %}<button class="fmt-del" type="button" data-pay-del title="Delete this row">&minus;</button>{% endif %}</td>
+        <td data-sl>{{ loop.index }}</td>
+        {% if p.is_manual %}
+        <td><input class="fmt-in" name="pay_service_{{ i }}" type="text" maxlength="255" value="{{ p.service }}"></td>
+        <td><input class="fmt-in" name="pay_location_{{ i }}" type="text" maxlength="255" value="{{ p.location_name }}"></td>
+        <td><input class="fmt-in" name="pay_quantity_{{ i }}" type="text" maxlength="255" value="{{ p.quantity }}"></td>
+        {% else %}
+        <td><span class="fmt-static">{{ p.service }}</span><input type="hidden" name="pay_service_{{ i }}" value="{{ p.service }}"></td>
+        <td><span class="fmt-static">{{ p.location_name }}</span><input type="hidden" name="pay_location_{{ i }}" value="{{ p.location_name }}"></td>
+        <td><span class="fmt-static">{{ p.quantity }}</span><input type="hidden" name="pay_quantity_{{ i }}" value="{{ p.quantity }}"></td>
+        {% endif %}
+        <td><input class="fmt-in" name="pay_otc_{{ i }}" type="text" inputmode="decimal" value="{{ p.otc }}"></td>
+        <td><input class="fmt-in" name="pay_mrc_unit_{{ i }}" type="text" inputmode="decimal" value="{{ p.mrc_unit }}"></td>
+        <td class="pay-mrc"><span class="fmt-static" data-mrc>{{ p.mrc }}</span><input type="hidden" name="pay_mrc_{{ i }}" value="{{ p.mrc }}"></td>
+        <input type="hidden" name="pay_manual_{{ i }}" value="{{ 1 if p.is_manual else 0 }}">
+      </tr>
+    {% endfor %}
+      <tr class="pay-total"><td></td><td colspan="4">Total</td><td data-pay-total-otc>{{ r.commercial.total_otc }}</td><td></td><td data-pay-total-mrc>{{ r.commercial.total_mrc }}</td></tr>
+    </tbody>
+  </table>
+  <div class="pay-vat">
+    <div class="pay-vatrow"><label><input type="checkbox" name="pay_include_vat_{{ i }}" value="1" data-pay-vat{{ ' checked' if r.commercial.include_vat }}> Include vat</label>
+      <input type="text" name="pay_vat_pct_{{ i }}" value="{{ r.commercial.vat_percent }}" class="pay-pct" data-pay-vat-pct> %</div>
+    <div class="pay-vatrow" data-pay-vat-lines{{ ' hidden' if not r.commercial.include_vat }}>Total OTC with <span data-pay-vat-pct-label>{{ r.commercial.vat_percent }}</span>% vat = <input type="text" name="pay_vat_otc_{{ i }}" value="{{ r.commercial.total_otc_vat }}" class="pay-val" data-pay-vat-otc></div>
+    <div class="pay-vatrow" data-pay-vat-lines{{ ' hidden' if not r.commercial.include_vat }}>Total MRC with <span data-pay-vat-pct-label>{{ r.commercial.vat_percent }}</span>% vat = <input type="text" name="pay_vat_mrc_{{ i }}" value="{{ r.commercial.total_mrc_vat }}" class="pay-val" data-pay-vat-mrc></div>
+    <div class="pay-vatgap">
+      <div><b>In Word Total OTC:</b> <span data-pay-words-otc>{{ r.commercial.words_otc }}</span></div>
+      <div><b>In Word Total MRC:</b> <span data-pay-words-mrc>{{ r.commercial.words_mrc }}</span></div>
+    </div>
+  </div>
+{% endmacro %}

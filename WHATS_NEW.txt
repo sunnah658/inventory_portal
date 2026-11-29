@@ -1,4 +1,42 @@
 ==============================================================================
+ SERVICES PAGE RENAMES, GGC/FNA LOCATION DROPDOWNS, OTHERS LOCATION NAME,
+ A WORK ORDER UPLOAD, TECHNICAL DETAILS / LAST MILE / OFFNET REMOVED, AND
+ A NEW COMMERCIAL DETAILS PAGE WITH A PAYMENT BREAKDOWN AND VAT
+ (2026-11-26)
+==============================================================================
+ On the Services page the INTERNET bar now reads SERVICES, the SERVICE
+ LOCATIONS sub-heading now reads Internet, and every NAME column heading
+ in the format now reads LOCATION NAME. GGC and FNA pick their location
+ from a dropdown fed from the locations table's Name column — the fixed
+ "GGC" and "FNA" values are gone. The Others table gains a Location Name
+ column after SL (plain text, no dropdown), and its columns are now SL,
+ Location Name, Service, Details, Remarks. Under the Others table and
+ its comment is a new Work order heading with a file upload for the work
+ order (optional). Everything under it is gone from the form: the
+ Technical Details, Location Wise Last Mile and Offnet Support sections
+ are removed — the stored answers are kept in the database, just no
+ longer shown. The Services page now ends with a "Next: Commercial
+ Details" button instead of "Save and send for approval".
+
+ A new third page, Commercial Details, follows the same format style:
+ a COMMERCIAL DETAILS banner and a PAYMENT BREAKDOWN table with SL,
+ Service, Location name, Quantity, OTC, MRC/Unit and MRC. The Service
+ comes from the Services page's sub-headings (Internet, GGC, FNA, Data
+ Connectivity — never Others), the Location name from that sub-heading's
+ location column (merged across locations for one service; Data
+ Connectivity with two locations reads "A - B"), the Quantity from its
+ Bandwidth, OTC and MRC/Unit typed by hand, MRC worked out automatically
+ as Quantity times MRC/Unit. A borderless Total row sums OTC and MRC.
+ A + Add button adds a blank row at the bottom with a (-) on its left
+ (only rows you add have one). Under the table, an "Include vat"
+ tickbox with a percent box shows two lines when ticked — "Total OTC
+ with {vat}% vat = {value}" and "Total MRC with {vat}% vat = {value}"
+ — auto-calculated to whole numbers and editable. Two lines under them
+ always show the totals in words: "In Word Total OTC: …Taka Only" and
+ "In Word Total MRC: …Taka Only" (VAT-included totals when ticked,
+ table totals when not). The save is on page 3 now.
+
+==============================================================================
  BILLING MODE, FROZEN DROPDOWNS, DATA CONNECTIVITY LOCATION A AND B, AN
  OTHERS TABLE, AND A TECHNICAL DETAILS COMMENT UNDER EVERY SUB-HEADING
  (2026-11-26)

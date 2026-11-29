@@ -7484,3 +7484,37 @@ Tested: 383/383 client checks and 760/760 suite checks on the work copy and on a
 OPEN: (h) DeptDB All-rows column picker, narrow centred forms, one-by-one delete password question, 07:00 reminder + accounts_user confirmations still unanswered. BIN/TIN on the SOF PDF: unanswered. Notes on the client page and the SOF PDF: unanswered — build 119 takes Notes off the form only.
 
 OPEN from this build: the Billing Mode is optional and blank by default — say if it should be required or default to Prepaid; a new SOF has no file until one is uploaded from its SOF Edit page; the format is still not shown on the client page or the SOF PDF, and it is still not editable from the SOF Edit page; the form setup still lists the Service / Service description / Details fields, which are no longer rendered; one service per New client form — say if two service types at once are needed; the Service description column is blank for new SOFs.
+
+145. Build 126 — Services page renames, GGC/FNA location dropdowns, Others Location Name, a Work order upload, the Technical Details / Last Mile / Offnet sections removed, and a new Commercial Details page with a Payment breakdown and VAT (26 November 2026)
+==============================================================================================
+The Services page is tidied up. The blue bar that read INTERNET now reads SERVICES, the SERVICE LOCATIONS sub-heading now reads Internet, and every NAME column heading in the format now reads LOCATION NAME — locations, Internet, GGC, FNA. The contact tables' Name columns (a person's name) are untouched.
+
+GGC and FNA pick their location from a dropdown now, fed from the locations table's Name column — the same source as the Internet and Data Connectivity names. The fixed "GGC" and "FNA" values are gone; you pick the location for each row. One row each, no + Add, no freeze. A row with a bandwidth or remarks but no picked location is refused ("the GGC row needs its location").
+
+The Others table gains a Location Name column after SL — plain text, no dropdown. Its columns are now SL, Location Name, Service, Details, Remarks ("Service details" shortened to "Details"). The + Add button and the (-) on every row stay, and the Technical details comment under the Others table stays.
+
+Under the Others table and its comment is a new heading, Work order — its own blue heading, not a sub-heading under Services — with a file upload for the work order. It is optional. The file is stored with the SOF, shown as "Uploaded: <name>" when you open the form again, and a new upload replaces it. It is set when the SOF is created or added, and it is not changeable from the SOF Edit page.
+
+Everything under the Work order upload is gone from the Services page: the Technical Details, Location Wise Last Mile and Offnet Support sections are removed from the form. The page now ends at the Work order upload, then the buttons. The stored answers are NOT deleted — a SOF that already has Technical Details or Last Mile data keeps it in the database, and a re-save carries it forward. It is simply no longer shown or editable. Say if that stored data should be deleted, or moved somewhere.
+
+The bottom of the Services page now has a "Next: Commercial Details" button instead of "Save and send for approval". The save moves to the new page 3.
+
+A new third page, Commercial Details, sits to the right of the Services page — the steps are now 1 · Client, 2 · Services, 3 · Commercial Details. It follows the same SOF format style: a dark-blue COMMERCIAL DETAILS banner, and under it a PAYMENT BREAKDOWN heading with the table under it.
+
+The Payment breakdown table has the columns SL, Service, Location name, Quantity, OTC, MRC/Unit and MRC. A + Add button sits at the top right of the table; clicking it adds a blank row at the bottom, with a (-) sign on the left of that row (outside the table) that deletes it — only the rows you add yourself have a (-).
+
+The Service and Location name come from the Services page: the Service is one of the sub-headings under SERVICES — Internet, GGC, FNA, Data Connectivity — never Others. The Location name comes from that sub-heading's location column. If one service has more than one location, its Service cell is merged across those locations. For Data Connectivity with two locations the Location name reads "Location A - Location B"; with one location it is just that one. The Quantity comes from the sub-heading's Bandwidth column, as typed ("100 Mbps"). OTC and MRC/Unit are typed by hand. MRC is worked out automatically — Quantity times MRC/Unit — as a whole number, and it is worked out on the server too, so a posted MRC is never trusted.
+
+A borderless Total row sits at the end of the table, with "Total" at the left and the sum of OTC under OTC and the sum of MRC under MRC.
+
+Under the table, after a gap, is a tickbox "Include vat" with a percent box and a %. When it is ticked, two lines appear under the tickbox: "Total OTC with {vat}% vat = {value}" and "Total MRC with {vat}% vat = {value}". The values are worked out automatically (the table total plus the VAT percent) and rounded to whole numbers, and they are editable — you can change the number in the box. If you then change the table or the percent, the value is worked out again and your edit is replaced. When the tickbox is off, the two lines hide.
+
+Under those, after a small gap, are two lines that are always shown: "In Word Total OTC: …Taka Only" and "In Word Total MRC: …Taka Only". When the VAT tickbox is on, the words are the VAT-included totals; when it is off, the words are the table totals.
+
+The bottom of page 3 has Back, Cancel and "Save and send for approval" (in Add-services mode for the account manager it reads "Save services"). The Commercial Details travel with a staged new SOF — the account manager's change carries them, and they land when the Sales admin approves it. The portal admin's change applies at once, as before.
+
+Stored with the SOF: client_sof_others gains location_name; two new tables (client_sof_payment, client_sof_commercial), 68 tables in all; client_services gains work_order_file. A payment row with anything in it needs its Service and its Location name; OTC and MRC/Unit must be numbers when filled. The VAT percent and the VAT-included totals must be numbers when filled.
+
+Tested: 393/393 client checks and 760/760 suite checks on the work copy and on a fresh extract, against real MySQL 8.0. CSS audit 0 errors, 174 defined classes. One file added (templates/_commercial.html; 134 zip entries).
+
+OPEN from this build: the erased Technical Details / Last Mile / Offnet data is still stored — say if it should be deleted or moved; the Work order file is not changeable from the SOF Edit page — say if it should be; the Commercial Details / Payment breakdown is not shown on the client page or the SOF PDF yet, and it is not editable from the SOF Edit page; the VAT-included totals are auto-calculated but editable, and changing the table or the percent recomputes them (overwriting a hand edit).

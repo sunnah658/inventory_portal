@@ -227,7 +227,6 @@ details.dt .pop{position:absolute;right:0;top:36px;z-index:15;background:var(--p
    squares: a ticked square fills pale blue with a tick. */
 .fmt-banner{background:#1f497d;color:#fff;font-weight:700;text-align:center;padding:8px 10px;font-size:15px;margin-top:26px}
 .fmt-del{display:inline-block;width:22px;height:22px;line-height:19px;text-align:center;border:1.5px solid #b3261e;color:#b3261e;border-radius:6px;font-weight:700;font-size:16px;background:#fff;cursor:pointer;padding:0}
-.fmt-fixed{background:#e8eef4;font-weight:700}
 .fmt-static{font-weight:700}
 .fmt-comment{margin:8px 0 14px}
 .fmt-comment>label{font-weight:700;font-size:12px;display:block;margin-bottom:4px}
@@ -240,6 +239,21 @@ details.dt .pop{position:absolute;right:0;top:36px;z-index:15;background:var(--p
 .fmt-tbl td label{white-space:nowrap;margin-right:14px}
 .fmt-in{width:100%;border:1px solid #b9c9d4;border-radius:4px;padding:4px 6px;font-size:12px;font-family:inherit;background:#fff;box-sizing:border-box}
 .fmt-ta{width:100%;border:1px solid #b9c9d4;border-radius:4px;padding:4px 6px;font-size:12px;font-family:inherit;background:#fff;box-sizing:border-box;min-height:34px}
+/* Build 126: the Work order upload under the Others table, and the
+   Commercial Details payment table and VAT lines. */
+.fmt-wo{margin:8px 0 14px}
+.fmt-wo>label{font-weight:700;font-size:12px;display:block;margin-bottom:4px}
+.fmt-wo input[type=file]{font-size:12px}
+.pay-tbl td.pay-del{text-align:center}
+.pay-mrc{font-weight:700}
+.pay-total td{border:none;font-weight:700}
+.pay-vat{margin-top:22px;font-size:13px}
+.pay-vatrow{display:flex;align-items:center;gap:8px;margin:6px 0}
+.pay-vatrow[hidden]{display:none}
+.pay-vatrow input.pay-pct{width:60px;border:1px solid #b9c9d4;border-radius:4px;padding:4px 6px;font-size:12px;font-family:inherit;background:#fff;box-sizing:border-box}
+.pay-vatrow input.pay-val{width:130px;font-weight:700;border:1px solid #b9c9d4;border-radius:4px;padding:4px 6px;font-size:12px;font-family:inherit;background:#fff;box-sizing:border-box}
+.pay-vatgap{margin-top:14px}
+.pay-vatgap div{margin:4px 0}
 .fmtpick{appearance:none;-webkit-appearance:none;width:15px;height:15px;border:1.2px solid #000;background:#fff;vertical-align:middle;cursor:pointer;margin:0 4px 0 0;position:relative;flex:none}
 .fmtpick:checked{background:#dce6f1}
 .fmtpick:checked::after{content:"✓";position:absolute;inset:0;text-align:center;line-height:13px;font-size:12px}

@@ -2,6 +2,7 @@
 {% from "_design6.html" import quick_card with context %}
 {% from "_contacts_tables.html" import contacts_table, contacts_script with context %}
 {% from "_sof_format.html" import sof_body with context %}
+{% from "_commercial.html" import commercial_body with context %}
 {% block title %}{{ 'Change client' if cid else 'New client' }}{% endblock %}
 {% block head %}<style>
 .steps{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px}
@@ -30,11 +31,11 @@
 <div class="tw"><div>
 <div class="card">
   <h1>{{ 'Change client ' ~ (c|client_no) if cid else 'New client' }}</h1>
-  <p class="hint" style="margin-bottom:14px">{% if am_mode %}Add services to this finished client. The client and its contacts stay as they are — after approval the contacts change only from a SOF's Edit page. Every service change goes to the Sales admin for approval.{% else %}Two pages: the client, and its services. When you click Save, the request goes to the Sales admin for approval.{% endif %} <span class="req">*</span> means required.</p>
+  <p class="hint" style="margin-bottom:14px">{% if am_mode %}Add services to this finished client. The client and its contacts stay as they are — after approval the contacts change only from a SOF's Edit page. Every service change goes to the Sales admin for approval.{% else %}Three pages: the client, its services, and the commercial details. When you click Save, the request goes to the Sales admin for approval.{% endif %} <span class="req">*</span> means required.</p>
   {% if c and c['reject_reason'] %}<div class="alert"><b>Rejected:</b> {{ c['reject_reason'] }}</div>{% endif %}
   {% if errors %}<div class="msg error"><ul style="margin:0;padding-left:18px">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
   <div class="steps" id="steps" hidden>
-    <button type="button" data-go="1" class="on">1 · Client</button><button type="button" data-go="2">2 · Services</button>
+    <button type="button" data-go="1" class="on">1 · Client</button><button type="button" data-go="2">2 · Services</button><button type="button" data-go="3">3 · Commercial Details</button>
   </div>
   <form method="post" enctype="multipart/form-data" id="clientForm">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -89,6 +90,17 @@
       </div>
       {% if am_mode and not page1_locked %}<button class="b sm js-only" type="button" id="addService">+ Add service</button>{% endif %}
       <div class="stepnav"><button class="b" type="button" data-go="1">Back</button>
+        <span><a class="b" href="{{ url_for('clients.detail', cid=cid) if cid else back }}">Cancel</a> <button class="b p" type="button" data-go="3">Next: Commercial Details</button></span></div>
+    </section>
+
+    <section class="step" data-step="3">
+      <h2>Page 3 · Commercial Details</h2><p class="hint">The services and locations come from the Services page. Type OTC and MRC/Unit by hand; MRC is calculated from Quantity × MRC/Unit.</p>
+      {% for r in form.services %}
+        <div class="svc" data-pay-sec="{{ loop.index0 }}">
+          {{ commercial_body(loop.index0, r) }}
+        </div>
+      {% endfor %}
+      <div class="stepnav"><button class="b" type="button" data-go="2">Back</button>
         <span><a class="b" href="{{ url_for('clients.detail', cid=cid) if cid else back }}">Cancel</a> <button class="b p" type="submit">{% if am_mode %}Save services{% else %}Save and send for approval{% endif %}</button></span></div>
     </section>
   </form>
@@ -118,6 +130,9 @@
     </div>
   </div>
 </div></template>
+<template id="commercialTpl"><div class="svc" data-pay-sec="__IDX__">
+  {{ commercial_body('__IDX__', blank_service) }}
+</div></template>
 {% endif %}
 <script>
 (function(){
@@ -125,6 +140,7 @@
   document.documentElement.classList.add('js');
   document.getElementById('steps').hidden=false;
   function show(n){
+    if(n==='3')buildPaymentRows();
     form.querySelectorAll('.step').forEach(function(s){s.classList.toggle('on',s.getAttribute('data-step')==n);});
     document.querySelectorAll('#steps button').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-go')==n);});
     window.scrollTo(0,0);
@@ -154,6 +170,7 @@
   // is renamed, so a save never drops it silently. Build 125: the
   // Data Connectivity Location A and Location B dropdowns list the
   // same names.
+  // Build 126: the GGC and FNA location dropdowns list the same names.
   function syncSvcNames(){
     document.querySelectorAll('[data-svc]').forEach(function(sec){
       var names=[];
@@ -161,7 +178,7 @@
         var v=inp.value.trim();
         if(v&&names.indexOf(v)===-1)names.push(v);
       });
-      sec.querySelectorAll('select[data-svc-name],select[data-dc-loc]').forEach(function(sel){
+      sec.querySelectorAll('select[data-svc-name],select[data-dc-loc],select[data-ggc-name],select[data-fna-name]').forEach(function(sel){
         var cur=sel.value;
         sel.innerHTML='';
         var blank=document.createElement('option'); blank.value=''; blank.textContent='Pick a location…';
@@ -214,19 +231,238 @@
   }
   form.addEventListener('input',function(e){
     if(e.target.matches('input[name^="fmt_loc_name_"]'))syncSvcNames();
+    // Build 126: typing OTC, MRC/Unit or a manual Quantity re-works
+    // that section's MRC, totals, VAT and In Word lines. Typing a VAT
+    // percent re-works the VAT totals; typing a VAT total by hand only
+    // re-works the words, so the hand-typed value stands.
+    var sec=e.target.closest('[data-pay-sec]');
+    if(!sec)return;
+    if(e.target.matches('input[name^="pay_otc_"],input[name^="pay_mrc_unit_"],input[name^="pay_quantity_"],[data-pay-vat-pct]'))recalcCommercial(sec);
+    if(e.target.matches('[data-pay-vat-otc],[data-pay-vat-mrc]'))recalcWords(sec);
   });
   form.addEventListener('change',function(e){
     if(e.target.matches('[data-svc-type]'))syncSvc();
-    // A last mile is fiber or radio — picking one clears the other.
-    if(e.target.matches('[data-lm-fiber]')&&e.target.checked){
-      var r1=e.target.closest('tr').querySelector('[data-lm-radio]'); if(r1)r1.checked=false;
-    }
-    if(e.target.matches('[data-lm-radio]')&&e.target.checked){
-      var f1=e.target.closest('tr').querySelector('[data-lm-fiber]'); if(f1)f1.checked=false;
+    if(e.target.matches('[data-pay-vat]')){
+      var sec=e.target.closest('[data-pay-sec]');
+      if(sec)recalcCommercial(sec);
     }
   });
   syncSvc();
   syncSvcNames();
+  // Build 126: the Commercial Details page. The payment rows come from
+  // the Services page — Internet, GGC, FNA and Data Connectivity
+  // (never Others) — one row per location, the Service cell merged
+  // over a service's locations, the Quantity from the Bandwidth
+  // column. A Data Connectivity row with two ends reads "A - B".
+  // MRC is Quantity x MRC/Unit, a whole number; the Total row sums
+  // OTC and MRC; the VAT lines and the In Word lines follow the
+  // totals. The words match the portal's amount-in-words (Thousand /
+  // Million, "Taka Only").
+  function qtyNum(q){
+    var m=String(q||'').match(/[\d,]+(\.\d+)?/);
+    return m?parseFloat(m[0].replace(/,/g,'')):0;
+  }
+  function money(n){
+    return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,',');
+  }
+  function numVal(v){
+    var n=parseFloat(String(v||'').replace(/,/g,''));
+    return isNaN(n)?0:n;
+  }
+  var _ONES=['Zero','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+  var _TENS=['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+  function numWords(n){
+    n=Math.round(Math.abs(n))||0;
+    if(n===0)return 'Zero';
+    if(n<20)return _ONES[n];
+    if(n<100)return _TENS[Math.floor(n/10)]+(n%10?'-'+_ONES[n%10]:'');
+    if(n<1000)return _ONES[Math.floor(n/100)]+' Hundred'+(n%100?' '+numWords(n%100):'');
+    if(n<1000000)return numWords(Math.floor(n/1000))+' Thousand'+(n%1000?' '+numWords(n%1000):'');
+    return numWords(Math.floor(n/1000000))+' Million'+(n%1000000?' '+numWords(n%1000000):'');
+  }
+  function amountWords(n){return numWords(n)+' Taka Only';}
+  function fieldVals(sec, base){
+    var out=[];
+    sec.querySelectorAll('[name^="'+base+'"]').forEach(function(el){out.push(el.value.trim());});
+    return out;
+  }
+  function desiredPayRows(svc){
+    var rows=[];
+    var svcNames=fieldVals(svc,'fmt_svc_name_');
+    var svcBws=fieldVals(svc,'fmt_svc_bandwidth_');
+    for(var j=0;j<Math.max(svcNames.length,svcBws.length);j++){
+      var nm=svcNames[j]||'', bw=svcBws[j]||'';
+      if(nm&&bw)rows.push({service:'Internet', location:nm, quantity:bw});
+    }
+    [['GGC','fmt_ggc_name_','fmt_ggc_bandwidth_'],['FNA','fmt_fna_name_','fmt_fna_bandwidth_']].forEach(function(cfg){
+      var nm=fieldVals(svc,cfg[1])[0]||'', bw=fieldVals(svc,cfg[2])[0]||'';
+      if(nm&&bw)rows.push({service:cfg[0], location:nm, quantity:bw});
+    });
+    var dcA=fieldVals(svc,'fmt_dc_location_a_');
+    var dcB=fieldVals(svc,'fmt_dc_location_b_');
+    var dcBw=fieldVals(svc,'fmt_dc_bandwidth_');
+    for(var k=0;k<Math.max(dcA.length,dcB.length,dcBw.length);k++){
+      var a=dcA[k]||'', b=dcB[k]||'', bw2=dcBw[k]||'';
+      if(a&&bw2)rows.push({service:'Data Connectivity', location:b?(a+' - '+b):a, quantity:bw2});
+    }
+    return rows;
+  }
+  function payRowHtml(i, row, otc, mrcUnit, manual){
+    var tr=document.createElement('tr');
+    tr.setAttribute('data-pay-row','');
+    tr.setAttribute('data-manual', manual?'1':'0');
+    var del=document.createElement('td'); del.className='pay-del';
+    if(manual){
+      var btn=document.createElement('button');
+      btn.className='fmt-del'; btn.type='button'; btn.setAttribute('data-pay-del','');
+      btn.title='Delete this row'; btn.textContent='−';
+      del.appendChild(btn);
+    }
+    tr.appendChild(del);
+    var sl=document.createElement('td'); sl.setAttribute('data-sl',''); tr.appendChild(sl);
+    function cellInput(name, val){
+      var td=document.createElement('td');
+      var inp=document.createElement('input');
+      inp.className='fmt-in'; inp.type='text'; inp.maxLength=255; inp.name=name; inp.value=val||'';
+      td.appendChild(inp); return td;
+    }
+    function cellStatic(name, val){
+      var td=document.createElement('td');
+      var span=document.createElement('span'); span.className='fmt-static'; span.textContent=val||'';
+      var hid=document.createElement('input'); hid.type='hidden'; hid.name=name; hid.value=val||'';
+      td.appendChild(span); td.appendChild(hid); return td;
+    }
+    if(manual){
+      tr.appendChild(cellInput('pay_service_'+i, row.service));
+      tr.appendChild(cellInput('pay_location_'+i, row.location));
+      tr.appendChild(cellInput('pay_quantity_'+i, row.quantity));
+    }else{
+      tr.appendChild(cellStatic('pay_service_'+i, row.service));
+      tr.appendChild(cellStatic('pay_location_'+i, row.location));
+      tr.appendChild(cellStatic('pay_quantity_'+i, row.quantity));
+    }
+    tr.appendChild(cellInput('pay_otc_'+i, otc));
+    tr.appendChild(cellInput('pay_mrc_unit_'+i, mrcUnit));
+    var mrcTd=document.createElement('td'); mrcTd.className='pay-mrc';
+    var mrcSpan=document.createElement('span'); mrcSpan.className='fmt-static'; mrcSpan.setAttribute('data-mrc','');
+    var mrcHid=document.createElement('input'); mrcHid.type='hidden'; mrcHid.name='pay_mrc_'+i;
+    mrcTd.appendChild(mrcSpan); mrcTd.appendChild(mrcHid); tr.appendChild(mrcTd);
+    var manHid=document.createElement('input'); manHid.type='hidden'; manHid.name='pay_manual_'+i; manHid.value=manual?'1':'0';
+    tr.appendChild(manHid);
+    return tr;
+  }
+  function buildPaymentRows(){
+    var svcs=document.querySelectorAll('#serviceRows [data-svc]');
+    document.querySelectorAll('[data-pay-sec]').forEach(function(sec){
+      var i=parseInt(sec.getAttribute('data-pay-sec'),10);
+      var svc=svcs[i];
+      if(!svc)return;
+      var tbl=sec.querySelector('[data-pay-tbl]');
+      if(!tbl)return;
+      var tbody=tbl.querySelector('tbody');
+      var totalRow=tbody.querySelector('.pay-total');
+      // What the user already typed on the auto rows, keyed by
+      // service and location, and the manual rows as they stand.
+      var kept={};
+      tbody.querySelectorAll('tr[data-pay-row][data-manual="0"]').forEach(function(tr){
+        var s=tr.querySelector('[name^="pay_service_"]'), l=tr.querySelector('[name^="pay_location_"]');
+        var o=tr.querySelector('[name^="pay_otc_"]'), u=tr.querySelector('[name^="pay_mrc_unit_"]');
+        if(s&&l)kept[s.value+'\u0000'+l.value]={otc:o?o.value:'', mrcUnit:u?u.value:''};
+      });
+      var manuals=[];
+      tbody.querySelectorAll('tr[data-pay-row][data-manual="1"]').forEach(function(tr){
+        var g=function(n){var el=tr.querySelector('[name^="'+n+'"]'); return el?el.value:'';};
+        manuals.push({service:g('pay_service_'), location:g('pay_location_'), quantity:g('pay_quantity_'),
+                      otc:g('pay_otc_'), mrcUnit:g('pay_mrc_unit_')});
+      });
+      tbody.querySelectorAll('tr[data-pay-row]').forEach(function(tr){tr.remove();});
+      var rows=desiredPayRows(svc);
+      var frag=document.createDocumentFragment();
+      rows.forEach(function(r){
+        var k=kept[r.service+'\u0000'+r.location]||{otc:'', mrcUnit:''};
+        frag.appendChild(payRowHtml(i, r, k.otc, k.mrcUnit, false));
+      });
+      // Merge the Service cell over a service's consecutive locations.
+      var autoRows=frag.querySelectorAll('tr[data-pay-row]');
+      var runStart=0;
+      for(var idx=1; idx<=autoRows.length; idx++){
+        var same=idx<autoRows.length
+          && autoRows[idx].querySelector('[name^="pay_service_"]').value
+             === autoRows[runStart].querySelector('[name^="pay_service_"]').value;
+        if(!same){
+          var span=idx-runStart;
+          if(span>1){
+            var firstSvc=autoRows[runStart].querySelector('td:nth-child(3)');
+            if(firstSvc)firstSvc.setAttribute('rowspan', String(span));
+            for(var q=runStart+1;q<idx;q++){
+              var c=autoRows[q].querySelector('td:nth-child(3)');
+              if(c)c.remove();
+            }
+          }
+          runStart=idx;
+        }
+      }
+      manuals.forEach(function(m){
+        frag.appendChild(payRowHtml(i, m, m.otc, m.mrcUnit, true));
+      });
+      tbody.insertBefore(frag, totalRow);
+      tbody.querySelectorAll('tr[data-pay-row]').forEach(function(tr, idx){
+        var s=tr.querySelector('[data-sl]'); if(s)s.textContent=idx+1;
+      });
+      recalcCommercial(sec);
+    });
+  }
+  function recalcCommercial(sec){
+    var totalOtc=0, totalMrc=0;
+    sec.querySelectorAll('tr[data-pay-row]').forEach(function(tr){
+      var q=tr.querySelector('[name^="pay_quantity_"]');
+      var u=tr.querySelector('[name^="pay_mrc_unit_"]');
+      var mrc=Math.round(qtyNum(q?q.value:'')*numVal(u?u.value:''));
+      var mrcSpan=tr.querySelector('[data-mrc]');
+      if(mrcSpan)mrcSpan.textContent=mrc?money(mrc):'';
+      var mrcHid=tr.querySelector('[name^="pay_mrc_"]');
+      if(mrcHid)mrcHid.value=mrc||'';
+      var o=tr.querySelector('[name^="pay_otc_"]');
+      totalOtc+=numVal(o?o.value:'');
+      totalMrc+=mrc;
+    });
+    var totO=sec.querySelector('[data-pay-total-otc]');
+    if(totO)totO.textContent=totalOtc?money(totalOtc):'';
+    var totM=sec.querySelector('[data-pay-total-mrc]');
+    if(totM)totM.textContent=totalMrc?money(totalMrc):'';
+    var vatBox=sec.querySelector('[data-pay-vat]');
+    var pct=numVal(sec.querySelector('[data-pay-vat-pct]')?sec.querySelector('[data-pay-vat-pct]').value:'');
+    var ticked=vatBox&&vatBox.checked;
+    sec.querySelectorAll('[data-pay-vat-lines]').forEach(function(el){el.hidden=!ticked;});
+    sec.querySelectorAll('[data-pay-vat-pct-label]').forEach(function(el){
+      el.textContent=sec.querySelector('[data-pay-vat-pct]')?sec.querySelector('[data-pay-vat-pct]').value:'';
+    });
+    var vatOtc=0, vatMrc=0;
+    if(ticked){
+      vatOtc=Math.round(totalOtc*(1+pct/100));
+      vatMrc=Math.round(totalMrc*(1+pct/100));
+      var vo=sec.querySelector('[data-pay-vat-otc]');
+      if(vo)vo.value=vatOtc?money(vatOtc):'';
+      var vm=sec.querySelector('[data-pay-vat-mrc]');
+      if(vm)vm.value=vatMrc?money(vatMrc):'';
+    }
+    var wO=sec.querySelector('[data-pay-words-otc]');
+    if(wO)wO.textContent=amountWords(ticked?vatOtc:totalOtc);
+    var wM=sec.querySelector('[data-pay-words-mrc]');
+    if(wM)wM.textContent=amountWords(ticked?vatMrc:totalMrc);
+  }
+  function recalcWords(sec){
+    var totalOtc=numVal(sec.querySelector('[data-pay-total-otc]')?sec.querySelector('[data-pay-total-otc]').textContent:'');
+    var totalMrc=numVal(sec.querySelector('[data-pay-total-mrc]')?sec.querySelector('[data-pay-total-mrc]').textContent:'');
+    var vatBox=sec.querySelector('[data-pay-vat]');
+    var ticked=vatBox&&vatBox.checked;
+    var vatOtc=numVal(sec.querySelector('[data-pay-vat-otc]')?sec.querySelector('[data-pay-vat-otc]').value:'');
+    var vatMrc=numVal(sec.querySelector('[data-pay-vat-mrc]')?sec.querySelector('[data-pay-vat-mrc]').value:'');
+    var wO=sec.querySelector('[data-pay-words-otc]');
+    if(wO)wO.textContent=amountWords(ticked?vatOtc:totalOtc);
+    var wM=sec.querySelector('[data-pay-words-mrc]');
+    if(wM)wM.textContent=amountWords(ticked?vatMrc:totalMrc);
+  }
   // + Add on the format tables: clone the last row, clear it, and
   // renumber the locations' SI and the service locations' SL column.
   // Build 124: the (-) on the left of a row of the two tables deletes
@@ -240,6 +476,39 @@
     });
   }
   form.addEventListener('click',function(e){
+    var payDel=e.target.closest('[data-pay-del]');
+    if(payDel){
+      // Build 126: only a manually added payment row carries a (-),
+      // and it deletes the row and renumbers what is left.
+      var ptr=payDel.closest('tr');
+      var psec=payDel.closest('[data-pay-sec]');
+      if(ptr){ptr.remove();}
+      if(psec){
+        psec.querySelectorAll('tr[data-pay-row]').forEach(function(tr, idx){
+          var s=tr.querySelector('[data-sl]'); if(s)s.textContent=idx+1;
+        });
+        recalcCommercial(psec);
+      }
+      return;
+    }
+    var payAdd=e.target.closest('[data-pay-add]');
+    if(payAdd){
+      // Build 126: + Add on the Payment breakdown appends a blank
+      // manual row at the bottom of that service's table.
+      var pi=parseInt(payAdd.getAttribute('data-pay-add'),10);
+      var psec2=payAdd.closest('[data-pay-sec]');
+      var ptbl=psec2&&psec2.querySelector('[data-pay-tbl]');
+      var pbody=ptbl&&ptbl.querySelector('tbody');
+      var ptotal=pbody&&pbody.querySelector('.pay-total');
+      if(pbody&&ptotal){
+        pbody.insertBefore(payRowHtml(pi, {service:'', location:'', quantity:''}, '', '', true), ptotal);
+        pbody.querySelectorAll('tr[data-pay-row]').forEach(function(tr, idx){
+          var s=tr.querySelector('[data-sl]'); if(s)s.textContent=idx+1;
+        });
+        recalcCommercial(psec2);
+      }
+      return;
+    }
     var del=e.target.closest('[data-fmt-del]');
     if(del){
       var tr=del.closest('tr');
@@ -288,9 +557,20 @@
       var rows=document.getElementById('serviceRows');
       if(rows.querySelectorAll('[data-svc]').length>=max)return;
       var tpl=document.getElementById('serviceTpl');
-      var html=tpl.innerHTML.replace(/__IDX__/g,String(rows.querySelectorAll('[data-svc]').length));
+      var idx=String(rows.querySelectorAll('[data-svc]').length);
+      var html=tpl.innerHTML.replace(/__IDX__/g,idx);
       var tmp=document.createElement('div'); tmp.innerHTML=html;
       rows.appendChild(tmp.firstElementChild);
+      // Build 126: a new service gets its own Commercial Details
+      // block on page 3 too, so its payment rows have somewhere to go.
+      var ctpl=document.getElementById('commercialTpl');
+      var step3=form.querySelector('[data-step="3"]');
+      if(ctpl&&step3){
+        var chtml=ctpl.innerHTML.replace(/__IDX__/g,idx);
+        var ctmp=document.createElement('div'); ctmp.innerHTML=chtml;
+        var nav=step3.querySelector('.stepnav');
+        step3.insertBefore(ctmp.firstElementChild, nav);
+      }
       syncSvc();
     }
   });

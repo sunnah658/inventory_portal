@@ -1109,13 +1109,48 @@ CREATE TABLE IF NOT EXISTS client_sof_data_connectivity (
 
 -- The Others table (build 125): the catch-all rows under Data
 -- Connectivity — one row per other service, with its details.
+-- Build 126: a Location Name column (plain text, no dropdown).
 CREATE TABLE IF NOT EXISTS client_sof_others (
     id              INT AUTO_INCREMENT PRIMARY KEY,
     sof_id          INT NOT NULL,
     position        INT NOT NULL DEFAULT 0,
+    location_name   VARCHAR(255),
     service         VARCHAR(255),
     service_details TEXT,
     remarks         TEXT,
+    FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The Payment breakdown (build 126): one row per service and location
+-- on the Commercial Details page — the service and location come from
+-- the Services page, the quantity from the Bandwidth column, OTC and
+-- MRC/Unit are typed by hand, MRC is Quantity x MRC/Unit. A row the
+-- user adds with + Add is manual (is_manual=1) and is not rebuilt from
+-- the Services page.
+CREATE TABLE IF NOT EXISTS client_sof_payment (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    sof_id        INT NOT NULL,
+    position      INT NOT NULL DEFAULT 0,
+    service       VARCHAR(255),
+    location_name VARCHAR(255),
+    quantity      VARCHAR(255),
+    otc           DECIMAL(15,2),
+    mrc_unit      DECIMAL(15,2),
+    mrc           DECIMAL(15,2),
+    is_manual     INT NOT NULL DEFAULT 0,
+    FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The Commercial Details VAT (build 126): one row per SOF — whether
+-- VAT is included, the percent the user typed, and the two VAT-included
+-- totals (auto-calculated from the Payment breakdown, editable).
+CREATE TABLE IF NOT EXISTS client_sof_commercial (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    sof_id        INT NOT NULL,
+    include_vat   INT NOT NULL DEFAULT 0,
+    vat_percent   DECIMAL(5,2),
+    total_otc_vat DECIMAL(15,2),
+    total_mrc_vat DECIMAL(15,2),
     FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -1806,6 +1841,8 @@ def init_db():
         _ensure_column(conn, "client_sof_service_locations", "remarks", "TEXT")  # the Remarks column (2026-11-26)
         _ensure_column(conn, "client_sof_data_connectivity", "location_a", "VARCHAR(255)")  # Location A (2026-11-26)
         _ensure_column(conn, "client_sof_data_connectivity", "location_b", "VARCHAR(255)")  # Location B (2026-11-26)
+        _ensure_column(conn, "client_sof_others", "location_name", "VARCHAR(255)")  # the Location Name column (2026-11-26)
+        _ensure_column(conn, "client_services", "work_order_file", "TEXT")  # the Work order file of this SOF (2026-11-26)
         _ensure_column(conn, "client_services", "public_code", "VARCHAR(255)")  # the SOF's own share code HRC-##### for the QR on its PDF
         _ensure_column(conn, "client_services", "public_enabled", "INT NOT NULL DEFAULT 1")
         _ensure_column(conn, "client_services", "public_views", "INT NOT NULL DEFAULT 0")
