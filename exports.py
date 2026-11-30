@@ -564,10 +564,8 @@ def sof_pdf(client, service, contacts, custom, code, company="",
     The old single "Service" block (and the admin's extra fields in
     `custom`, which the form no longer renders) is gone — the Services
     page replaces it. No amounts on an SOF before the Commercial
-    Details page. The QR at the bottom left encodes qr_url and the
-    share code is printed under it; the page number sits at the bottom
-    right, with nothing in between."""
-    import segno as _segno
+    Details page. The footer is only the page number at the bottom
+    right (build 131: no QR, no share code on the SOF PDF)."""
     from reportlab.platypus import PageBreak
     font = _fonts()
     buf = io.BytesIO()
@@ -773,12 +771,27 @@ def sof_pdf(client, service, contacts, custom, code, company="",
     _pay_data = [[Paragraph(_pdf_text(c), head_r if i in (4, 5, 6) else head)
                   for i, c in enumerate(["SL", "Service", "Location name", "Quantity",
                                          "OTC(BDT)", "MRC/UNIT(BDT)", "MRC(BDT)"])]]
-    for _i, _p in enumerate(commercial.get("payments") or []):
+    _pay_rows = commercial.get("payments") or []
+    # Build 131: the Service cell merges over a service's consecutive
+    # locations, the same merge the Commercial Details form does — the
+    # first row of a run carries the name, the rest carry an empty cell,
+    # and a SPAN command joins them.
+    for _i, _p in enumerate(_pay_rows):
+        _first = (_i == 0 or (_pay_rows[_i - 1].get("service") or "") != (_p.get("service") or ""))
         _pay_data.append([Paragraph(_pdf_text(v), small_r if _j in (4, 5, 6) else small)
-                          for _j, v in enumerate([str(_i + 1), _p.get("service") or "",
+                          for _j, v in enumerate([str(_i + 1), (_p.get("service") or "") if _first else "",
                                                   _p.get("location_name") or "", _p.get("quantity") or "",
                                                   _p.get("otc") or "", _p.get("mrc_unit") or "",
                                                   _p.get("mrc") or ""])])
+    _pay_spans = []
+    _i = 0
+    while _i < len(_pay_rows):
+        _j = _i + 1
+        while _j < len(_pay_rows) and (_pay_rows[_j].get("service") or "") == (_pay_rows[_i].get("service") or ""):
+            _j += 1
+        if _j - _i > 1:
+            _pay_spans.append(("SPAN", (1, 1 + _i), (1, _j)))
+        _i = _j
     _pay_t = Table(_pay_data, colWidths=_pay_w, repeatRows=1)
     _pay_t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), accent),
@@ -786,7 +799,7 @@ def sof_pdf(client, service, contacts, custom, code, company="",
         ("GRID", (0, 0), (-1, -1), 0.4, border),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)] + _pay_spans))
     story.append(_pay_t)
     _tot_r = ParagraphStyle("totr", fontName=font["bold"], fontSize=9, leading=12, alignment=2)
     _tot = Table([[Paragraph("<b>Total</b>", ParagraphStyle("tot", fontName=font["bold"], fontSize=9, leading=12, alignment=2)),
@@ -887,23 +900,12 @@ def sof_pdf(client, service, contacts, custom, code, company="",
                               ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                               ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
 
-    # No footer text: the QR and share code are drawn in the page footer
-    # at the bottom left (see _on_page) and the page number at the bottom
-    # right, with nothing in between — the same footer as the invoices.
+    # Build 131: the footer is only the page number at the bottom right
+    # — the QR and share code are gone from the SOF PDF (invoices and
+    # requests keep theirs). The share code still lives in the portal.
     def _on_page(canvas, _doc):
         canvas.saveState(); canvas.setFont(font["regular"], 8); canvas.setFillColor(muted)
         canvas.drawRightString(A4[0] - 1.4 * cm, 0.8 * cm, f"Page {canvas.getPageNumber()}")
-        if code:
-            canvas.setFont(font["bold"], 9); canvas.setFillColor(ink)
-            canvas.drawString(1.4 * cm, 0.8 * cm, f"Share code: {code}")
-            if qr_url:
-                try:
-                    _q = io.BytesIO()
-                    _segno.make(qr_url, error="m").save(_q, kind="png", scale=4, border=1)
-                    _q.seek(0)
-                    canvas.drawImage(ImageReader(_q), 1.4 * cm, 1.25 * cm, width=1.9 * cm, height=1.9 * cm, mask="auto")
-                except Exception:
-                    pass
         canvas.restoreState()
     doc.build(story, onFirstPage=_on_page, onLaterPages=_on_page)
     return buf.getvalue()

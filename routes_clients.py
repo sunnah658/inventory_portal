@@ -565,6 +565,25 @@ EDIT_STAGE_LABEL = {"awaiting": "Waiting for the Sales admin",
                     "ra_dates": "SAN report uploaded — Revenue Assurance may change the dates"}
 
 
+def _sof_edits_history(db, sid):
+    """Every SOF change ever made for one SOF, oldest first, for the
+    Download SOF column (build 131): the first PDF on top is the current
+    SOF, and under it one "Download edited PDF" line per edit, labelled
+    with the date the account manager submitted that edit. A rejected
+    edit never became a version, so it gets no line. An edit that
+    finished the whole flow (status 'done') stays in the list — its
+    stored values are what its line downloads."""
+    out = []
+    for e in db.execute(
+            "SELECT id, status, created_at, decided_by FROM client_sof_edits "
+            "WHERE service_id=? AND status<>'rejected' ORDER BY id", (sid,)).fetchall():
+        out.append({"id": e["id"], "stage": e["status"],
+                    "stage_label": EDIT_STAGE_LABEL.get(e["status"], e["status"]),
+                    "created_at": str(e["created_at"])[:10] if e["created_at"] else "",
+                    "decided_by": e["decided_by"]})
+    return out
+
+
 def _open_sof_edit(db, sid):
     """The SOF change still in flight for this SOF, if any (build 110).
     When more than one is open, the one furthest along the flow wins —
@@ -1000,18 +1019,18 @@ def detail(cid):
                       "change": _change})
     edit_stage = {e["service_id"]: e["stage"] for e in edits if e["service_id"]}
     edit_stage_label = {e["service_id"]: e["stage_label"] for e in edits if e["service_id"]}
-    # Build 129: the work-order history per SOF, the open staged edit
-    # per SOF (for the "Download edited PDF" link), and who may open
-    # the SOF Edit page for each SOF.
+    # Build 131: the edited-PDF history per SOF, for the Download SOF
+    # column — the open staged edit is one line among them now, not a
+    # special case that vanishes on approval.
     work_orders = {s["id"]: _work_order_uploads(db, s["id"]) for s in services}
-    open_edits = {e["service_id"]: e["id"] for e in edits if e["service_id"] and e["stage"] == "awaiting"}
+    sof_edits = {s["id"]: _sof_edits_history(db, s["id"]) for s in services}
     can_edit_sof = {s["id"]: _can_edit_sof(db, g.user, c, s) for s in services}
     return render_template(
         "client_detail.html", c=c, contacts=contacts, services=services, history=history,
         contact_sides=CONTACT_SIDES, contact_kinds=CONTACT_KINDS, contact_kind_label=CONTACT_KIND_LABEL,
         sof=[(s, _file_info(s["sof_file"])) for s in services], san_perm=san_perm, san_uploads=san_uploads,
         sof_files={s["id"]: _sof_file_uploads(db, s["id"]) for s in services},
-        work_orders=work_orders, open_edits=open_edits, can_edit_sof=can_edit_sof,
+        work_orders=work_orders, sof_edits=sof_edits, can_edit_sof=can_edit_sof,
         perm=_perms(db, g.user, roles, c), timeline=_timeline(db, c),
         fields=_fields,
         fmap={fld["field_key"]: fld for p in (1, 2) for fld in _fields[p] if fld["field_key"]},
@@ -4039,6 +4058,24 @@ def sof_work_order_delete(cid, sid, wid):
 
 
 # ---------------------------------------------------------------- one SOF: its own page (build 105)
+def _pay_runs(payments):
+    """Group consecutive payment rows by service, for the merged Service
+    cell (build 131): each run's first row carries rowspan=len(run), the
+    rest carry 0 and render no Service cell — the same merge the
+    Commercial Details form already does. Returns a list of
+    (payment, span) pairs in the payments' own order."""
+    out = []
+    i = 0
+    while i < len(payments):
+        j = i + 1
+        while j < len(payments) and (payments[j].get("service") or "") == (payments[i].get("service") or ""):
+            j += 1
+        for k in range(i, j):
+            out.append((payments[k], (j - i) if k == i else 0))
+        i = j
+    return out
+
+
 @bp.route("/<int:cid>/sof/<int:sid>/view")
 @login_required
 def sof_view(cid, sid):
@@ -4071,6 +4108,7 @@ def sof_view(cid, sid):
     for _r in contacts:
         _r["department_name"] = (_dept_names.get(_r["department_id"]) if _r["side"] == "hrc"
                                  else (_r.get("department_name") or ""))
+    _commercial = _commercial_from_db(db, sid)
     return render_template(
         "sof_view.html", c=c, s=row, f=_file_info(row["sof_file"]),
         sof_files=_sof_file_uploads(db, sid),
@@ -4082,15 +4120,15 @@ def sof_view(cid, sid):
         fmap={fld["field_key"]: fld for p in (1, 2) for fld in _fields[p] if fld["field_key"]},
         custom=_load_custom(db, cid),
         contacts=contacts, fmt=_format_from_db(db, sid),
-        commercial=_commercial_from_db(db, sid),
+        commercial=_commercial, pay_runs=_pay_runs(_commercial.get("payments") or []),
         approver=_sof_approver(db, c, sid),
         work_orders=_work_order_uploads(db, sid),
         can_edit=_can_edit_sof(db, g.user, c, row),
-        # Build 129: the edited PDF is offered only while the change
-        # is still waiting for the Sales admin — once approved, the
-        # regular PDF IS the edited one.
-        open_edit=db.execute("SELECT * FROM client_sof_edits WHERE service_id=? AND status='awaiting' "
-                             "ORDER BY id DESC LIMIT 1", (sid,)).fetchone(),
+        # Build 131: every edit this SOF ever had (except a rejected
+        # one), oldest first — the Download SOF column and this page's
+        # header list one "Download edited PDF" line per edit, and the
+        # lines stay after approval instead of vanishing with it.
+        sof_edits=_sof_edits_history(db, sid),
         back=_link(cid))
 
 
@@ -4118,6 +4156,13 @@ def _sof_approver(db, c, sof_id):
         uid = c["approved_by"]
     if not uid:
         return None
+    return _approver_for_user(db, uid)
+
+
+def _approver_for_user(db, uid):
+    """One user's signature block — full name, designation, department,
+    signature file and data URI — or None when there is no such user
+    (build 131: an approved edit's own approver for its history line)."""
     u = db.execute("SELECT u.full_name, u.designation, u.signature_path, d.name AS dept_name FROM users u "
                    "LEFT JOIN departments d ON d.id=u.department_id WHERE u.id=?", (uid,)).fetchone()
     if u is None:
@@ -4136,7 +4181,7 @@ def _sof_approver(db, c, sof_id):
             "signature_data_uri": sig_uri}
 
 
-def _build_sof_pdf(db, c, s, overlay=None):
+def _build_sof_pdf(db, c, s, overlay=None, overlay_approver=None):
     """The SOF's PDF (build 128, approved in sof-pdf-preview.jpg):
     three pages — the client information, the services, and the
     commercial details with the two signature blocks. Built fresh on
@@ -4172,8 +4217,29 @@ def _build_sof_pdf(db, c, s, overlay=None):
     if overlay:
         new = overlay
         if new.get("contacts") is not None:
-            contacts = [dict(r, kind_label=CONTACT_KIND_LABEL.get(r.get("ctype") or "", ""))
-                        for side, _sl in CONTACT_SIDES for r in new["contacts"].get(side, [])]
+            # Build 131: the staged contacts carry no "side" — the rows
+            # the form posts have a type and details but not which table
+            # they belong to — so the PDF matched none of them and the
+            # whole Contacts part vanished from the edited PDF. Tag each
+            # row with its side here. The stored account manager rows
+            # are carried over too: the Edit page shows them read-only
+            # and never posts them, so the staged change carries none,
+            # and an HRC row's department name is resolved from its
+            # department, which the posted row does not carry either.
+            _am = [r for r in contacts if r.get("ctype") == "account_manager"]
+            _dept_names = {d["id"]: d["name"] for d in db.execute(
+                "SELECT id, name FROM departments").fetchall()}
+            _over = []
+            for side, _sl in CONTACT_SIDES:
+                for r in (new["contacts"] or {}).get(side, []):
+                    if (r.get("ctype") or "") == "account_manager":
+                        continue
+                    _row = dict(r, side=side,
+                                kind_label=CONTACT_KIND_LABEL.get(r.get("ctype") or "", ""))
+                    if not _row.get("department_name") and _row.get("department_id"):
+                        _row["department_name"] = _dept_names.get(_row["department_id"]) or ""
+                    _over.append(_row)
+            contacts = _am + _over
         _cl = new.get("client") or {}
         for _k in ("client_name", "business_type", "phone", "email", "address", "notes",
                    "bin", "bin_address", "tin"):
@@ -4189,8 +4255,10 @@ def _build_sof_pdf(db, c, s, overlay=None):
             fmt = new["format"]
         if new.get("commercial") is not None:
             commercial = new["commercial"]
-        # The change is not approved yet — no Sales admin signature.
-        approver = None
+        # Build 131: the signature on an edited version is the Sales
+        # admin who approved THAT edit (passed in by the edited-PDF
+        # route) — blank while the change still waits for approval.
+        approver = overlay_approver
     code = s["public_code"] or ""
     qr = external_url(db, "clients.sof_code_page", code=code) if code else ""
     return exports.sof_pdf(client, service, contacts, custom_vals, code,
@@ -4230,21 +4298,37 @@ def sof_pdf(cid, sid):
 @bp.route("/<int:cid>/sof/<int:sid>/pdf-edited")
 @login_required
 def sof_pdf_edited(cid, sid):
-    """Build 129: download the edited SOF's PDF — the staged change's
-    version, while the change is still waiting for approval. Once the
-    change is approved, the regular PDF IS the edited one."""
+    """Build 131: download one edited SOF's PDF — the version that edit
+    carries. ?edit=<id> picks the edit; without it, the change still
+    waiting for the Sales admin, as before. A rejected edit has no line
+    in the Download SOF column and no download here. While the change
+    waits, the signature block stays blank; once approved, the version
+    carries the Sales admin who approved that edit."""
     db, c, roles = _load(cid)
     s = _sof_with_code(db, cid, sid)
     if s is None:
         abort(404)
-    edit = db.execute("SELECT * FROM client_sof_edits WHERE service_id=? AND status='awaiting' "
-                      "ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+    edit = None
+    eid = request.args.get("edit", type=int)
+    if eid:
+        edit = db.execute("SELECT * FROM client_sof_edits WHERE id=? AND service_id=? "
+                          "AND status<>'rejected'", (eid, sid)).fetchone()
+    else:
+        edit = db.execute("SELECT * FROM client_sof_edits WHERE service_id=? AND status='awaiting' "
+                          "ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
     if edit is None:
         abort(404)
     new = json.loads(edit["new_values"])
+    approver = None
+    if edit["status"] != "awaiting" and edit.get("decided_by"):
+        approver = _approver_for_user(db, edit["decided_by"])
     from flask import Response
-    resp = Response(_build_sof_pdf(db, c, s, overlay=new), mimetype="application/pdf")
-    resp.headers["Content-Disposition"] = f'attachment; filename="{s["sof_number"] or "sof"}-edited.pdf"'
+    resp = Response(_build_sof_pdf(db, c, s, overlay=new, overlay_approver=approver),
+                    mimetype="application/pdf")
+    _date = str(edit["created_at"])[:10] if edit.get("created_at") else ""
+    _name = (f"{s['sof_number'] or 'sof'}-edited-{_date}.pdf" if _date
+             else f"{s['sof_number'] or 'sof'}-edited.pdf")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{_name}"'
     return resp
 
 

@@ -22,7 +22,7 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
 <div class="hd"><div><h1>SOF {{ s['sof_number'] }}</h1><p class="hint">{{ c['client_name'] }} · every detail of this SOF on one page.</p></div>
 <div class="acts noprint">
   <a class="b p" href="{{ url_for('clients.sof_pdf', cid=c['id'], sid=s['id']) }}">Download SOF PDF</a>
-  {% if open_edit %}<a class="b" href="{{ url_for('clients.sof_pdf_edited', cid=c['id'], sid=s['id']) }}">Download edited PDF</a>{% endif %}
+  {% if sof_edits %}<span style="display:flex;flex-direction:column;gap:2px;align-items:flex-start">{% for e in sof_edits %}<span><a class="b sm" href="{{ url_for('clients.sof_pdf_edited', cid=c['id'], sid=s['id'], edit=e['id']) }}">Download edited PDF</a> <small style="color:var(--soft)">edited on {{ e['created_at'] }}</small>{% if e['stage'] == 'awaiting' %}<br><small style="color:var(--soft)">Edited SOF — {{ e['stage_label'] }}</small>{% endif %}</span>{% endfor %}</span>{% endif %}
   {% if can_edit %}<a class="b" href="{{ url_for('clients.sof_edit', cid=c['id'], sid=s['id']) }}">Edit SOF</a>{% endif %}
   <a class="b" href="{{ back }}">Back to client</a>
 </div></div>
@@ -51,7 +51,6 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
 <div class="card"><h2>Services</h2>
   <div class="kv"><b>SOF number</b><span>{{ s['sof_number'] }}</span></div>
   <div class="kv"><b>Service</b><span>{{ s['service'] }}</span></div>
-  <div class="kv"><b>Service description</b><span style="white-space:pre-wrap">{{ s['service_description'] or '—' }}</span></div>
   {% if 'sof_details' in fmap %}<div class="kv"><b>Details</b><span style="white-space:pre-wrap">{{ s['details'] or '—' }}</span></div>{% endif %}
   {% for fld in fields[2] %}{% if not fld.is_default %}<div class="kv"><b>{{ fld.name }}</b><span style="white-space:pre-wrap">{{ custom.get(('service', s['id'], fld.id), '') or '—' }}</span></div>{% endif %}{% endfor %}
   <div class="kv"><b>Billing Mode</b><span>{{ s['billing_type'] or '—' }}</span></div>
@@ -60,7 +59,6 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
   <div class="kv"><b>Commercial impact date</b><span>{{ (s['commercial_impact_date']|string)[:10] if s['commercial_impact_date'] else '—' }}</span></div>
   {% if s['termination_reason'] %}<div class="kv"><b>Termination reason</b><span style="white-space:pre-wrap">{{ s['termination_reason'] }}</span></div>{% endif %}
   <div class="kv"><b>Status</b><span><span class="s {{ 'g' if s['status'] == 'activated' else 'r' if s['status'] == 'terminated' else 'a' }}">{{ sof_status_label[s['status']] }}</span></span></div>
-  <div class="kv"><b>SOF file{{ 's' if sof_files|length > 1 }}</b><span>{% if sof_files %}{% for up in sof_files %}<a class="b sm" href="{{ url_for('clients.sof_download', cid=c['id'], sid=s['id'], up=up['id']) }}">Download {{ up['file']['original'] }}</a>{% if up['edit_id'] and up['at'] %} <small style="color:var(--soft)">edited on {{ (up['at']|string)[:10] }}</small>{% endif %}{% if up['by'] or up['at'] %} <span class="hint">Uploaded by {{ up['by'] or '—' }}{% if up['at'] %} · {{ up['at']|showdttz }}{% endif %}</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}—{% endif %}</span></div>
 
   {% if fmt.locations %}<h3 style="margin:16px 0 4px">List of Locations to be Connected</h3>
   <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Address</th><th>Coordinates</th></tr></thead><tbody>
@@ -110,7 +108,7 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
   {% if commercial.payments %}
   <h3 style="margin:4px 0">Payment Breakdown</h3>
   <table class="f"><colgroup><col style="width:6%"><col style="width:19%"><col style="width:29%"><col style="width:14%"><col style="width:11%"><col style="width:11%"><col style="width:10%"></colgroup><thead><tr><th>SL</th><th>Service</th><th>Location name</th><th>Quantity</th><th class="num">OTC(BDT)</th><th class="num">MRC/UNIT(BDT)</th><th class="num">MRC(BDT)</th></tr></thead><tbody>
-    {% for p in commercial.payments %}<tr><td>{{ loop.index }}</td><td>{{ p.service }}</td><td>{{ p.location_name }}</td><td>{{ p.quantity }}</td><td class="num">{{ p.otc }}</td><td class="num">{{ p.mrc_unit }}</td><td class="num">{{ p.mrc }}</td></tr>{% endfor %}
+    {% for p, span in pay_runs %}<tr><td>{{ loop.index }}</td>{% if span %}<td{% if span > 1 %} rowspan="{{ span }}"{% endif %}>{{ p.service }}</td>{% endif %}<td>{{ p.location_name }}</td><td>{{ p.quantity }}</td><td class="num">{{ p.otc }}</td><td class="num">{{ p.mrc_unit }}</td><td class="num">{{ p.mrc }}</td></tr>{% endfor %}
     <tr><td colspan="4"><b>Total</b></td><td class="num"><b>{{ commercial.total_otc }}</b></td><td></td><td class="num"><b>{{ commercial.total_mrc }}</b></td></tr>
   </tbody></table>
   {% if commercial.include_vat_otc %}<p style="margin:8px 0 0">Total OTC with {{ commercial.vat_percent_otc }}% vat = {{ commercial.total_otc_vat }}</p>{% endif %}
