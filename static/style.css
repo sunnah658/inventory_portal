@@ -138,7 +138,7 @@ panel's right edge. */
 :focus-visible{outline:3px solid #8fb4f5;outline-offset:1px}
 /* ---------- forms */
 label{display:block;font-size:.84rem;font-weight:700;margin-bottom:6px;color:var(--ink)}
-input[type=text],input[type=password],input[type=date],input[type=time],input[type=search],input[type=number],input[type=file],select,textarea{width:100%;height:44px;padding:0 13px;border:1.5px solid var(--field-bd);border-radius:var(--r);background:var(--field);color:var(--ink);font:inherit;font-size:.95rem;transition:border-color .2s,box-shadow .2s,background .2s}
+input[type=text],input[type=password],input[type=date],input[type=time],input[type=search],input[type=number],input[type=file],input[type=email],select,textarea{width:100%;height:44px;padding:0 13px;border:1.5px solid var(--field-bd);border-radius:var(--r);background:var(--field);color:var(--ink);font:inherit;font-size:.95rem;transition:border-color .2s,box-shadow .2s,background .2s}
 textarea{height:auto;min-height:96px;padding:10px 13px;resize:vertical}input[type=file]{padding:9px 13px;height:auto}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 4px rgba(73,199,245,.28)}
 .fd{margin-bottom:15px}.fm{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}.fm .full{grid-column:1/-1}.req{color:var(--danger)}
@@ -400,7 +400,7 @@ html[data-theme=dark] .pubhead img{background:#fff;border-radius:8px;padding:3px
  main{padding:14px}
  .panel{position:fixed;left:12px;right:12px;top:64px;bottom:auto;width:auto;transform:none}
  h1{font-size:1.35rem}.hd{align-items:stretch}.hd .acts{width:100%}.hd .acts .b{flex:1 1 calc(50% - 8px)}
- .b{height:44px}.b.sm{height:38px}input[type=text],input[type=password],input[type=date],input[type=time],input[type=search],input[type=number],select{height:48px;font-size:1rem}
+ .b{height:44px}.b.sm{height:38px}input[type=text],input[type=password],input[type=date],input[type=time],input[type=search],input[type=number],input[type=email],select{height:48px;font-size:1rem}
  .tools input,.tools select{flex:1 1 calc(50% - 6px);width:auto;min-width:0}.tools input[name=q]{flex:1 1 100%}.kp{grid-template-columns:1fr 1fr;gap:10px}.k1{padding:14px}.k1 b{font-size:1.5rem}
  .ig{grid-template-columns:1fr}.lcard{padding:26px 20px}.lcard img{width:140px}
  .tb{background:transparent;box-shadow:none;overflow:visible;border:0}

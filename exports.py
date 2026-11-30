@@ -793,13 +793,28 @@ def sof_pdf(client, service, contacts, custom, code, company="",
             _pay_spans.append(("SPAN", (1, 1 + _i), (1, _j)))
         _i = _j
     _pay_t = Table(_pay_data, colWidths=_pay_w, repeatRows=1)
+    # Build 132: no GRID here — a full grid draws a horizontal line
+    # straight through a merged Service cell, so the merge reads as
+    # separate cells. The lines are drawn by hand instead: the outer
+    # box, the verticals, and one horizontal line under each row — but
+    # where two rows share a service, the line stops at the Service
+    # column, so the merged cell stays one clean block.
+    _pay_lines = [("BOX", (0, 0), (-1, -1), 0.4, border),
+                  ("LINEBELOW", (0, 0), (-1, 0), 0.4, border)]
+    for _c in range(1, 7):
+        _pay_lines.append(("LINEBEFORE", (_c, 0), (_c, -1), 0.4, border))
+    for _i in range(len(_pay_rows) - 1):
+        if (_pay_rows[_i].get("service") or "") == (_pay_rows[_i + 1].get("service") or ""):
+            _pay_lines.append(("LINEBELOW", (0, 1 + _i), (0, 1 + _i), 0.4, border))
+            _pay_lines.append(("LINEBELOW", (2, 1 + _i), (-1, 1 + _i), 0.4, border))
+        else:
+            _pay_lines.append(("LINEBELOW", (0, 1 + _i), (-1, 1 + _i), 0.4, border))
     _pay_t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), accent),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, light]),
-        ("GRID", (0, 0), (-1, -1), 0.4, border),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)] + _pay_spans))
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)] + _pay_lines + _pay_spans))
     story.append(_pay_t)
     _tot_r = ParagraphStyle("totr", fontName=font["bold"], fontSize=9, leading=12, alignment=2)
     _tot = Table([[Paragraph("<b>Total</b>", ParagraphStyle("tot", fontName=font["bold"], fontSize=9, leading=12, alignment=2)),
