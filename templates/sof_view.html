@@ -3,23 +3,145 @@
 {% block head %}<style>
 .kv{display:flex;padding:8px 0;border-top:1px solid var(--line)}.kv:first-child{border-top:0}
 .kv b{flex:0 0 200px;color:var(--soft);font-weight:500}
+table.f{border-collapse:collapse;width:100%;margin:6px 0}
+table.f td, table.f th{border:1px solid var(--line);padding:6px 8px;text-align:left}
+table.f th{background:var(--chip)}
+table.f td.num{text-align:right}
+.cmt{margin:4px 0 14px 0}
+.sig{display:flex;gap:40px;margin-top:18px}
+.sigcol{flex:1}
+.sigcol .sigh{font-weight:700;margin-bottom:12px}
+.sigcol .sign{font-weight:700;margin-top:4px}
+.sigcol .sigr{color:var(--soft)}
+.sigimg{display:block;height:56px;margin:4px 0 2px 0}
+.sigblank{height:56px;margin:4px 0 2px 0}
+table.cust{border-collapse:collapse;width:100%}
+table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-align:left}
 </style>{% endblock %}
 {% block content %}
 <div class="hd"><div><h1>SOF {{ s['sof_number'] }}</h1><p class="hint">{{ c['client_name'] }} · every detail of this SOF on one page.</p></div>
-<div class="acts noprint"><a class="b" href="{{ back }}">Back to client</a></div></div>
+<div class="acts noprint">
+  <a class="b p" href="{{ url_for('clients.sof_pdf', cid=c['id'], sid=s['id']) }}">Download SOF PDF</a>
+  {% if open_edit %}<a class="b" href="{{ url_for('clients.sof_pdf_edited', cid=c['id'], sid=s['id']) }}">Download edited PDF</a>{% endif %}
+  {% if can_edit %}<a class="b" href="{{ url_for('clients.sof_edit', cid=c['id'], sid=s['id']) }}">Edit SOF</a>{% endif %}
+  <a class="b" href="{{ back }}">Back to client</a>
+</div></div>
 
-<div class="card"><h2>SOF details</h2>
+<div class="card"><h2>Client Information</h2>
+  <div class="kv"><b>Client</b><span>{{ c['client_name'] }} · {{ c|client_no }}</span></div>
+  <div class="kv"><b>Business type</b><span>{{ c['business_type'] or '—' }}</span></div>
+  <div class="kv"><b>Address</b><span style="white-space:pre-wrap">{{ c['address'] or '—' }}</span></div>
+  <div class="kv"><b>Phone</b><span>{{ c['phone'] or '—' }}</span></div>
+  <div class="kv"><b>Email</b><span>{{ c['email'] or '—' }}</span></div>
+  {% if c['bin'] %}<div class="kv"><b>BIN</b><span>{{ c['bin'] }}</span></div>{% endif %}
+  {% if c['bin_address'] %}<div class="kv"><b>BIN address</b><span style="white-space:pre-wrap">{{ c['bin_address'] }}</span></div>{% endif %}
+  {% if c['tin'] %}<div class="kv"><b>TIN</b><span>{{ c['tin'] }}</span></div>{% endif %}
+  <div class="kv"><b>Account manager</b><span>{{ c['am_full_name'] or c['am_name'] or '—' }}</span></div>
+  <div class="kv"><b>Notes</b><span style="white-space:pre-wrap">{{ c['notes'] or '—' }}</span></div>
+  {% for side, side_label in [('client', 'Client contacts'), ('hrc', 'HRC Technologies Ltd contacts')] %}
+  <h3 style="margin:16px 0 4px">{{ side_label }}</h3>
+  {% set rows = contacts | selectattr('side', 'equalto', side) | selectattr('ctype') | list %}
+  {% if rows %}<table class="f"><thead><tr><th>Type of Contact</th><th>Name</th><th>Department</th><th>Designation</th><th>Phone</th><th>Email</th></tr></thead><tbody>
+    {% for r in rows %}<tr><td>{{ r['kind_label'] }}</td><td>{{ r['name'] }}</td><td>{{ r['department_name'] or '—' }}</td><td>{{ r['designation'] or '—' }}</td><td>{{ r['phone'] or '—' }}</td><td>{{ r['email'] or '—' }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% else %}<p class="hint">No contacts.</p>{% endif %}
+  {% endfor %}
+</div>
+
+<div class="card"><h2>Services</h2>
   <div class="kv"><b>SOF number</b><span>{{ s['sof_number'] }}</span></div>
   <div class="kv"><b>Service</b><span>{{ s['service'] }}</span></div>
-  {% if s['service_description'] %}<div class="kv"><b>Service description</b><span style="white-space:pre-wrap">{{ s['service_description'] }}</span></div>{% endif %}
+  <div class="kv"><b>Service description</b><span style="white-space:pre-wrap">{{ s['service_description'] or '—' }}</span></div>
   {% if 'sof_details' in fmap %}<div class="kv"><b>Details</b><span style="white-space:pre-wrap">{{ s['details'] or '—' }}</span></div>{% endif %}
   {% for fld in fields[2] %}{% if not fld.is_default %}<div class="kv"><b>{{ fld.name }}</b><span style="white-space:pre-wrap">{{ custom.get(('service', s['id'], fld.id), '') or '—' }}</span></div>{% endif %}{% endfor %}
+  <div class="kv"><b>Billing Mode</b><span>{{ s['billing_type'] or '—' }}</span></div>
   <div class="kv"><b>Activation date</b><span>{{ (s['activation_date']|string)[:10] if s['activation_date'] else '—' }}</span></div>
   <div class="kv"><b>Termination date</b><span>{{ (s['termination_date']|string)[:10] if s['termination_date'] else '—' }}</span></div>
   <div class="kv"><b>Commercial impact date</b><span>{{ (s['commercial_impact_date']|string)[:10] if s['commercial_impact_date'] else '—' }}</span></div>
   {% if s['termination_reason'] %}<div class="kv"><b>Termination reason</b><span style="white-space:pre-wrap">{{ s['termination_reason'] }}</span></div>{% endif %}
   <div class="kv"><b>Status</b><span><span class="s {{ 'g' if s['status'] == 'activated' else 'r' if s['status'] == 'terminated' else 'a' }}">{{ sof_status_label[s['status']] }}</span></span></div>
   <div class="kv"><b>SOF file{{ 's' if sof_files|length > 1 }}</b><span>{% if sof_files %}{% for up in sof_files %}<a class="b sm" href="{{ url_for('clients.sof_download', cid=c['id'], sid=s['id'], up=up['id']) }}">Download {{ up['file']['original'] }}</a>{% if up['edit_id'] %} <small style="color:var(--soft)">for the edited SOF</small>{% endif %}{% if up['by'] or up['at'] %} <span class="hint">Uploaded by {{ up['by'] or '—' }}{% if up['at'] %} · {{ up['at']|showdttz }}{% endif %}</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}—{% endif %}</span></div>
+
+  {% if fmt.locations %}<h3 style="margin:16px 0 4px">List of Locations to be Connected</h3>
+  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Address</th><th>Coordinates</th></tr></thead><tbody>
+    {% for loc in fmt.locations %}<tr><td>{{ loop.index }}</td><td>{{ loc.name }}</td><td>{{ loc.address }}</td><td>{{ loc.coordinates }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if fmt.comments.locations %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.locations }}</p>{% endif %}{% endif %}
+
+  {% if fmt.service_locations %}<h3 style="margin:16px 0 4px">Internet</h3>
+  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+    {% for r in fmt.service_locations %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if fmt.comments.service_locations %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.service_locations }}</p>{% endif %}{% endif %}
+
+  {% if fmt.ggc %}<h3 style="margin:16px 0 4px">GGC</h3>
+  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+    {% for r in fmt.ggc %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if fmt.comments.ggc %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.ggc }}</p>{% endif %}{% endif %}
+
+  {% if fmt.fna %}<h3 style="margin:16px 0 4px">FNA</h3>
+  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+    {% for r in fmt.fna %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if fmt.comments.fna %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.fna }}</p>{% endif %}{% endif %}
+
+  {% if fmt.data_connectivity %}<h3 style="margin:16px 0 4px">Data Connectivity</h3>
+  <table class="f"><thead><tr><th>SL</th><th>Location A</th><th>Location B</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+    {% for r in fmt.data_connectivity %}<tr><td>{{ loop.index }}</td><td>{{ r.location_a }}</td><td>{{ r.location_b }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if fmt.comments.data_connectivity %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.data_connectivity }}</p>{% endif %}{% endif %}
+
+  {% if fmt.others %}<h3 style="margin:16px 0 4px">Others</h3>
+  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Service</th><th>Details</th><th>Remarks</th></tr></thead><tbody>
+    {% for r in fmt.others %}<tr><td>{{ loop.index }}</td><td>{{ r.location_name }}</td><td>{{ r.service }}</td><td>{{ r.service_details }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if fmt.comments.others %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.others }}</p>{% endif %}{% endif %}
+
+  <h3 style="margin:16px 0 4px">Work order</h3>
+  {% if work_orders %}
+    {% for wo in work_orders %}<p style="margin:0 0 4px"><a class="b sm" href="{{ url_for('clients.sof_work_order_download', cid=c['id'], sid=s['id'], up=wo['id']) }}">Download {{ wo['file']['original'] }}</a>
+    <span class="hint">{% if wo['at'] %}Uploaded on {{ (wo['at']|string)[:10] }}{% endif %}{% if wo['by'] %} · by {{ wo['by'] }}{% endif %}</span></p>{% endfor %}
+    <p class="hint">Download only here — the account manager uploads a new work order or deletes one from the Edit page.</p>
+  {% else %}<p class="hint">No work order uploaded yet.</p>{% endif %}
+</div>
+
+<div class="card"><h2>Commercial Details</h2>
+  {% if commercial.payments %}
+  <h3 style="margin:4px 0">Payment Breakdown</h3>
+  <table class="f"><thead><tr><th>SL</th><th>Service</th><th>Location name</th><th>Quantity</th><th class="num">OTC(BDT)</th><th class="num">MRC/UNIT(BDT)</th><th class="num">MRC(BDT)</th></tr></thead><tbody>
+    {% for p in commercial.payments %}<tr><td>{{ loop.index }}</td><td>{{ p.service }}</td><td>{{ p.location_name }}</td><td>{{ p.quantity }}</td><td class="num">{{ p.otc }}</td><td class="num">{{ p.mrc_unit }}</td><td class="num">{{ p.mrc }}</td></tr>{% endfor %}
+    <tr><td colspan="4"><b>Total</b></td><td class="num"><b>{{ commercial.total_otc }}</b></td><td></td><td class="num"><b>{{ commercial.total_mrc }}</b></td></tr>
+  </tbody></table>
+  {% if commercial.include_vat_otc %}<p style="margin:8px 0 0">Total OTC with {{ commercial.vat_percent_otc }}% vat = {{ commercial.total_otc_vat }}</p>{% endif %}
+  {% if commercial.include_vat_mrc %}<p style="margin:4px 0 0">Total MRC with {{ commercial.vat_percent_mrc }}% vat = {{ commercial.total_mrc_vat }}</p>{% endif %}
+  <p style="margin:12px 0 0"><b>In Word Total OTC:</b> {{ commercial.words_otc }}</p>
+  <p style="margin:4px 0 0"><b>In Word Total MRC:</b> {{ commercial.words_mrc }}</p>
+  <div class="sig">
+    <div class="sigcol">
+      <div class="sigh">FOR AND ON BEHALF OF HRC TECHNOLOGIES LTD</div>
+      {% if approver and approver.signature_data_uri %}
+      <img class="sigimg" src="{{ approver.signature_data_uri }}" alt="">
+      {% else %}
+      <div class="sigblank"></div>
+      {% endif %}
+      {% if approver %}
+      <div class="sign">{{ approver.full_name }}</div>
+      {% if approver.designation %}<div class="sigr">{{ approver.designation }}</div>{% endif %}
+      {% if approver.department %}<div class="sigr">{{ approver.department }}</div>{% endif %}
+      {% endif %}
+    </div>
+    <div class="sigcol">
+      <div class="sigh">FOR AND ON BEHALF OF CUSTOMER</div>
+      <table class="cust"><tbody>
+        <tr><th>NAME</th><td>{{ commercial.customer_name or '' }}</td></tr>
+        <tr><th>DESIGNATION</th><td>{{ commercial.customer_designation or '' }}</td></tr>
+        <tr><th>DATE</th><td>{{ commercial.customer_date or '' }}</td></tr>
+      </tbody></table>
+    </div>
+  </div>
+  <p class="hint" style="margin-top:14px">The signature blocks are the same as on PDF page 3 — the Sales admin's signature appears here once he approves the SOF (blank before that), and the customer's name, designation and date are the ones the account manager typed on the form.</p>
+  {% else %}<p class="hint">No commercial details yet.</p>{% endif %}
 </div>
 
 <div class="card"><h2>SAN report{{ 's' if san_uploads|length > 1 }}</h2>

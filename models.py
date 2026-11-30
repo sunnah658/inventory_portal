@@ -1005,6 +1005,25 @@ CREATE TABLE IF NOT EXISTS client_sof_file_uploads (
     FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Every work order file ever uploaded for a SOF (build 129): the
+-- current one lives on client_services.work_order_file as before, and
+-- every upload — the first one, and each one the account manager
+-- re-uploads from the SOF Edit page — is kept here, each with its
+-- upload date, so the old ones stay downloadable. edit_id is the SOF
+-- change the file belongs to, when it was uploaded for an edit; NULL
+-- for a file uploaded in the normal flow.
+CREATE TABLE IF NOT EXISTS client_sof_work_orders (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    sof_id      INT NOT NULL,
+    edit_id     INT,
+    work_order_file TEXT NOT NULL,
+    uploaded_by INT,
+    uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE,
+    FOREIGN KEY (edit_id) REFERENCES client_sof_edits(id) ON DELETE SET NULL,
+    FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- The Internet SOF format (build 123): the SERVICE DETAILS form the
 -- Services page now collects, one row per SOF. Only an Internet SOF
 -- has one — Data, IPTSP, Mail and Domain Hosting SOFs have no format
@@ -1588,6 +1607,30 @@ def _upgrade_sof_file_history(conn):
                      "VALUES (?,?,?,NULL)", (_s["id"], None, _s["sof_file"]))
 
 
+def _upgrade_work_order_history(conn):
+    """Build 129 keeps every work order file a SOF ever had: a work
+    order the account manager re-uploads from the SOF Edit page does
+    not replace the old one. The current file on each SOF becomes the
+    first row of the history. The upload date of a file from before
+    the history existed is not recorded anywhere, so the row keeps the
+    client's creation date — the best date the database holds for when
+    the SOF was made."""
+    if "work_order_file" not in _columns(conn, "client_services"):
+        return
+    rows = conn.execute("SELECT s.id, s.work_order_file, c.created_at FROM client_services s "
+                        "JOIN client_onboardings c ON c.id=s.client_id "
+                        "WHERE s.work_order_file IS NOT NULL").fetchall()
+    for _s in rows:
+        done = conn.execute("SELECT COUNT(*) FROM client_sof_work_orders WHERE sof_id=?",
+                            (_s["id"],)).fetchone()[0]
+        if done:
+            continue
+        # The uploader of a file from before the history existed is not
+        # recorded anywhere, so the row keeps no uploader.
+        conn.execute("INSERT INTO client_sof_work_orders(sof_id,edit_id,work_order_file,uploaded_by,uploaded_at) "
+                     "VALUES (?,?,?,NULL,?)", (_s["id"], None, _s["work_order_file"], _s["created_at"]))
+
+
 def _upgrade_sof_san(conn):
     """Build 105 gives every SOF its own SAN report (build 105). A client
     that already has the one client-level SAN report keeps it: the file is
@@ -1896,6 +1939,7 @@ def init_db():
         _upgrade_client_serial(conn)
         _upgrade_sof_san_history(conn)
         _upgrade_sof_file_history(conn)
+        _upgrade_work_order_history(conn)
         _upgrade_client_contacts_118(conn)
         _upgrade_client_contacts_121(conn)
         _ensure_column(conn, "users", "is_dept_admin", "INT NOT NULL DEFAULT 0")

@@ -36,7 +36,7 @@
   {% for loc in locations %}{% if loc.name %}<option value="{{ loc.name }}"{{ ' selected' if loc.name == selected }}>{{ loc.name }}</option>{% endif %}{% endfor %}
   {% if selected and selected not in locations|map(attribute='name')|list %}<option value="{{ selected }}" selected>{{ selected }}</option>{% endif %}
 {% endmacro %}
-{% macro sof_body(i, r, fmap, am_mode, services_blank) %}
+{% macro sof_body(i, r, fmap, am_mode, services_blank, show_wo=True) %}
   <div class="fmt-banner">SERVICE DETAILS</div>
   <div class="sofrow">
     <div class="soffield"><label>{{ fmap['sof_number'].name }} <span class="req">*</span></label><input class="fmt-in" name="sof_number" type="text" maxlength="255" value="{{ r.sof_number }}"></div>
@@ -179,8 +179,10 @@
       </tbody>
     </table>
     <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_others_{{ i }}" rows="2">{{ r.format.comments.others }}</textarea></div>
+    {% if show_wo %}
     <div class="fmt-bar">WORK ORDER</div>
     <div class="fmt-wo"><label>Work order file</label><input type="file" name="work_order_file_{{ i }}">
       {% if r.work_order_file %}<span class="hint">Uploaded: {{ r.work_order_file_name or 'work order' }}</span>{% endif %}</div>
+    {% endif %}
   </div>
 {% endmacro %}

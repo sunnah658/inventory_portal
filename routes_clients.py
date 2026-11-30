@@ -443,7 +443,94 @@ def _sof_change_text(old, new):
         o, n = (old or {}).get(key, ""), (new or {}).get(key, "")
         if o != n:
             parts.append(f"{label}: {o or '—'} -> {n or '—'}")
+    # Build 129: a change that carries the client, the format or the
+    # Commercial Details says so too — the SOF fields alone are not
+    # the whole change any more.
+    for _extra in (_client_change_text(old, new), _format_change_text(old, new),
+                   _commercial_change_text(old, new)):
+        if _extra:
+            parts.append(_extra)
     return "; ".join(parts) or "No fields changed."
+
+
+_CLIENT_FIELD_LABELS = {"client_name": "Client name", "business_type": "Business type",
+                        "phone": "Phone", "email": "Email", "address": "Address",
+                        "notes": "Notes", "bin": "BIN", "bin_address": "BIN address",
+                        "tin": "TIN", "am_full_name": "Account manager"}
+
+
+def _client_snapshot(c):
+    """The client fields a SOF change carries, as a plain dict
+    (JSON-safe) — the client itself is shared by all its SOFs, so a
+    change to it from one SOF's Edit page lands on the client."""
+    return {"client_name": c["client_name"] or "", "business_type": c.get("business_type") or "",
+            "phone": c.get("phone") or "", "email": c.get("email") or "",
+            "address": c.get("address") or "", "notes": c.get("notes") or "",
+            "bin": c.get("bin") or "", "bin_address": c.get("bin_address") or "",
+            "tin": c.get("tin") or "", "account_manager_id": c.get("account_manager_id"),
+            "am_full_name": c.get("am_full_name") or c.get("am_name") or "",
+            "am_designation": c.get("am_designation") or "",
+            "am_phone": c.get("am_phone") or "", "am_email": c.get("am_email") or ""}
+
+
+def _client_change_text(old, new):
+    """'Client: Phone: 017… -> 018…' — one line per client field that
+    actually changed. Only a change that carries a client snapshot
+    says anything."""
+    o, n = (old or {}).get("client"), (new or {}).get("client")
+    if o is None or n is None:
+        return ""
+    parts = []
+    for key, label in _CLIENT_FIELD_LABELS.items():
+        ov, nv = str(o.get(key) or ""), str(n.get(key) or "")
+        if ov != nv:
+            parts.append(f"{label}: {ov or '—'} -> {nv or '—'}")
+    return ("Client: " + "; ".join(parts)) if parts else ""
+
+
+_FORMAT_SECTION_LABELS = (("locations", "Locations"), ("service_locations", "Internet"),
+                          ("ggc", "GGC"), ("fna", "FNA"),
+                          ("data_connectivity", "Data Connectivity"), ("others", "Others"),
+                          ("comments", "Technical details comments"))
+
+
+def _format_change_text(old, new):
+    """'Internet format: Internet, GGC changed' — the sections of the
+    Services format that actually changed. Only a change that carries
+    a format snapshot says anything."""
+    o, n = (old or {}).get("format"), (new or {}).get("format")
+    if o is None or n is None:
+        return ""
+    o, n = _format_norm(o), _format_norm(n)
+    if o == n:
+        return ""
+    changed = [label for key, label in _FORMAT_SECTION_LABELS if o.get(key) != n.get(key)]
+    return "Internet format: " + (", ".join(changed) + " changed" if changed else "changed")
+
+
+def _commercial_change_text(old, new):
+    """'Commercial details: 4 payment row(s), OTC VAT' — the parts of
+    the Commercial Details that actually changed. Only a change that
+    carries a commercial snapshot says anything."""
+    o, n = (old or {}).get("commercial"), (new or {}).get("commercial")
+    if o is None or n is None:
+        return ""
+    o, n = _commercial_norm(o), _commercial_norm(n)
+    if o == n:
+        return ""
+    parts = []
+    if o.get("payments") != n.get("payments"):
+        parts.append(f"{len(n.get('payments') or [])} payment row(s)")
+    if (o.get("include_vat_otc"), o.get("vat_percent_otc")) != (n.get("include_vat_otc"), n.get("vat_percent_otc")):
+        parts.append("OTC VAT")
+    if (o.get("include_vat_mrc"), o.get("vat_percent_mrc")) != (n.get("include_vat_mrc"), n.get("vat_percent_mrc")):
+        parts.append("MRC VAT")
+    if (o.get("total_otc_vat"), o.get("total_mrc_vat")) != (n.get("total_otc_vat"), n.get("total_mrc_vat")):
+        parts.append("VAT totals")
+    if (o.get("customer_name"), o.get("customer_designation"), o.get("customer_date")) != \
+            (n.get("customer_name"), n.get("customer_designation"), n.get("customer_date")):
+        parts.append("customer signatory")
+    return "Commercial details: " + ", ".join(parts)
 
 
 def _sof_new_text(new):
@@ -487,6 +574,24 @@ def _open_sof_edit(db, sid):
                       "('awaiting','approved','san','ra_dates') ORDER BY CASE status "
                       "WHEN 'ra_dates' THEN 3 WHEN 'san' THEN 2 WHEN 'approved' THEN 1 ELSE 0 END DESC, "
                       "id DESC LIMIT 1", (sid,)).fetchone()
+
+
+def _can_edit_sof(db, user, c, row):
+    """Who may open the SOF Edit page (build 129): the portal admin,
+    on a finished client, as before; the account manager — before the
+    Sales admin approves the client, after the client was rejected, or
+    once the flow is complete and the SOF is activated or terminated.
+    Not while a change to this SOF is already in flight, and not while
+    the client is moving through the flow."""
+    if is_portal_admin(user):
+        return c["status"] == "completed"
+    if c.get("account_manager_id") != user["id"]:
+        return False
+    if _open_sof_edit(db, row["id"]) is not None:
+        return False
+    if c["status"] in ("pending", "rejected"):
+        return True
+    return c["status"] == "completed" and row["status"] in ("activated", "terminated")
 
 
 def _link(cid):
@@ -545,6 +650,45 @@ def _sof_file_uploads(db, sid):
                                "LEFT JOIN client_sof_edits e ON e.id=h.edit_id "
                                "WHERE h.sof_id=? ORDER BY h.id", (sid,)).fetchall()]
     current = _file_info(row["sof_file"]) if row else None
+    if current and not any((u["file"] or {}).get("stored") == current.get("stored") for u in out):
+        out.append({"id": None, "file": current, "by": None, "at": None, "edit_id": None})
+    return out
+
+
+def _record_work_order(db, sof_id, file_json, edit_id, user_id, uploaded_at=None):
+    """Build 129: every work order file a SOF ever had is kept — the
+    first one, and each one the account manager re-uploads from the
+    SOF Edit page. The current file on client_services.work_order_file
+    stays the latest, and the history lists them all for the Work order
+    column and the View page. The same file is never recorded twice
+    for one SOF. `uploaded_at` keeps a row's original date when a
+    history is carried over to a rebuilt SOF."""
+    if not file_json:
+        return
+    done = db.execute("SELECT COUNT(*) FROM client_sof_work_orders WHERE sof_id=? AND work_order_file=?",
+                      (sof_id, file_json)).fetchone()[0]
+    if done:
+        return
+    if uploaded_at is None:
+        db.execute("INSERT INTO client_sof_work_orders(sof_id,edit_id,work_order_file,uploaded_by) "
+                   "VALUES (?,?,?,?)", (sof_id, edit_id, file_json, user_id))
+    else:
+        db.execute("INSERT INTO client_sof_work_orders(sof_id,edit_id,work_order_file,uploaded_by,uploaded_at) "
+                   "VALUES (?,?,?,?,?)", (sof_id, edit_id, file_json, user_id, uploaded_at))
+
+
+def _work_order_uploads(db, sid):
+    """Every work order file a SOF ever had, oldest first — the history
+    rows, plus the SOF's current file when no history row covers it
+    yet, so the Work order column is never empty for a SOF that has a
+    file. A row keeps who uploaded it and when."""
+    row = db.execute("SELECT work_order_file FROM client_services WHERE id=?", (sid,)).fetchone()
+    out = [{"id": u["id"], "file": _file_info(u["work_order_file"]),
+            "by": (db.execute("SELECT full_name FROM users WHERE id=?", (u["uploaded_by"],)).fetchone() or {}).get("full_name") if u["uploaded_by"] else None,
+            "at": u["uploaded_at"], "edit_id": u["edit_id"]}
+           for u in db.execute("SELECT * FROM client_sof_work_orders WHERE sof_id=? ORDER BY id",
+                               (sid,)).fetchall()]
+    current = _file_info(row["work_order_file"]) if row else None
     if current and not any((u["file"] or {}).get("stored") == current.get("stored") for u in out):
         out.append({"id": None, "file": current, "by": None, "at": None, "edit_id": None})
     return out
@@ -855,15 +999,23 @@ def detail(cid):
                       "num": old.get("sof_number") or new.get("sof_number") or "",
                       "change": _change})
     edit_stage = {e["service_id"]: e["stage"] for e in edits if e["service_id"]}
+    edit_stage_label = {e["service_id"]: e["stage_label"] for e in edits if e["service_id"]}
+    # Build 129: the work-order history per SOF, the open staged edit
+    # per SOF (for the "Download edited PDF" link), and who may open
+    # the SOF Edit page for each SOF.
+    work_orders = {s["id"]: _work_order_uploads(db, s["id"]) for s in services}
+    open_edits = {e["service_id"]: e["id"] for e in edits if e["service_id"] and e["stage"] == "awaiting"}
+    can_edit_sof = {s["id"]: _can_edit_sof(db, g.user, c, s) for s in services}
     return render_template(
         "client_detail.html", c=c, contacts=contacts, services=services, history=history,
         contact_sides=CONTACT_SIDES, contact_kinds=CONTACT_KINDS, contact_kind_label=CONTACT_KIND_LABEL,
         sof=[(s, _file_info(s["sof_file"])) for s in services], san_perm=san_perm, san_uploads=san_uploads,
         sof_files={s["id"]: _sof_file_uploads(db, s["id"]) for s in services},
+        work_orders=work_orders, open_edits=open_edits, can_edit_sof=can_edit_sof,
         perm=_perms(db, g.user, roles, c), timeline=_timeline(db, c),
         fields=_fields,
         fmap={fld["field_key"]: fld for p in (1, 2) for fld in _fields[p] if fld["field_key"]},
-        custom=_load_custom(db, cid), edits=edits, edit_stage=edit_stage, sof_status_label=SOF_STATUS_LABEL,
+        custom=_load_custom(db, cid), edits=edits, edit_stage=edit_stage, edit_stage_label=edit_stage_label, sof_status_label=SOF_STATUS_LABEL,
         can_approve_sof=_is_sales_admin(db, g.user),
         can_ra_sof_forward=_is_ra_admin(db, g.user),
         back=url_for("ddb.index", tab="clients", **({"dept": g.user["department_id"]} if not is_portal_admin(g.user) else {})))
@@ -1277,12 +1429,16 @@ def _commercial_totals(c):
         pct = _money_num(c.get("vat_percent_otc")) or 0
         if vat_otc is None:
             vat_otc = round(total_otc * (1 + pct / 100))
-            c["total_otc_vat"] = f"{vat_otc:,.0f}" if vat_otc else ""
+        # Build 129: a VAT total left in the box is formatted the
+        # same way as a worked-out one ("11,500", not "11500") — the
+        # PDF and the View print it as it comes, and the stored one
+        # comes back formatted, so the staged one must match.
+        c["total_otc_vat"] = f"{vat_otc:,.0f}" if vat_otc is not None else ""
     if c.get("include_vat_mrc"):
         pct = _money_num(c.get("vat_percent_mrc")) or 0
         if vat_mrc is None:
             vat_mrc = round(total_mrc * (1 + pct / 100))
-            c["total_mrc_vat"] = f"{vat_mrc:,.0f}" if vat_mrc else ""
+        c["total_mrc_vat"] = f"{vat_mrc:,.0f}" if vat_mrc is not None else ""
     c["words_otc"] = _pay_words(vat_otc if c.get("include_vat_otc") else total_otc)
     c["words_mrc"] = _pay_words(vat_mrc if c.get("include_vat_mrc") else total_mrc)
     return c
@@ -1652,15 +1808,39 @@ def _contacts_change_text(old, new):
     return ("Contacts: " + "; ".join(parts)) if parts else ""
 
 
-def _apply_contacts(db, cid, staged):
-    """Write the staged non-AM contact rows (build 121, SOF edit): the
-    account manager rows stay exactly as they are; every other row is
-    replaced by the staged ones."""
+def _apply_contacts(db, cid, staged, allow_am=False):
+    """Write the staged contact rows (build 121, SOF edit): by default
+    the account manager rows stay exactly as they are; every other row
+    is replaced by the staged ones. Build 129: before approval the
+    account manager is not locked yet, so with allow_am the staged
+    rows — the account manager included — replace the table as it
+    stands."""
     cur = _contacts_from_db(db, cid)
     merged = {}
     for side, _sl in CONTACT_SIDES:
-        merged[side] = [r for r in cur[side] if r["ctype"] == "account_manager"] + list((staged or {}).get(side, []))
+        _staged = list((staged or {}).get(side, []))
+        if allow_am:
+            merged[side] = _staged
+        else:
+            merged[side] = [r for r in cur[side] if r["ctype"] == "account_manager"] + _staged
     _write_contacts(db, cid, merged)
+
+
+def _apply_client(db, cid, cl):
+    """Write the client fields a SOF change carries onto the client
+    (build 129): the client itself is shared by all its SOFs, so a
+    change to it from one SOF's Edit page lands on the client. The
+    account manager's own details travel with the HRC account manager
+    row."""
+    db.execute("UPDATE client_onboardings SET client_name=?, business_type=?, address=?, phone=?, email=?, "
+               "notes=?, bin=?, bin_address=?, tin=?, account_manager_id=?, am_full_name=?, "
+               "am_designation=?, am_phone=?, am_email=?, updated_at=datetime('now','localtime') WHERE id=?",
+               (cl["client_name"], cl.get("business_type") or None, cl.get("address") or None,
+                cl.get("phone") or None, cl.get("email") or None, cl.get("notes") or None,
+                cl.get("bin") or None, cl.get("bin_address") or None, cl.get("tin") or None,
+                cl.get("account_manager_id"), cl.get("am_full_name") or None,
+                cl.get("am_designation") or None, cl.get("am_phone") or None,
+                cl.get("am_email") or None, cid))
 
 
 def _read_sof_format(f, i, errors):
@@ -2095,7 +2275,9 @@ def _read_form(db, existing, am_mode=False, contacts_locked=False,
         # page — a new upload replaces the one the SOF already has, and
         # an existing SOF with no new upload keeps its file. The file
         # is optional. A file saved here is removed again when the
-        # form comes back with errors.
+        # form comes back with errors. Build 129: a new upload joins
+        # the work-order history — the old file is NOT deleted from
+        # disk, it stays downloadable as an earlier work order.
         _old_wo = existing[sid].get("work_order_file") if sid else None
         _wo = request.files.get(f"work_order_file_{i}")
         row["work_order_file"] = _old_wo
@@ -2109,8 +2291,6 @@ def _read_form(db, existing, am_mode=False, contacts_locked=False,
                 row["work_order_file"] = _wo_json
                 row["work_order_file_name"] = (_file_info(_wo_json) or {}).get("original", "")
                 saved_new.append((_file_info(_wo_json) or {}).get("stored"))
-                if _old_wo:
-                    delete_old.append((_file_info(_old_wo) or {}).get("stored"))
         services.append(row)
     for sid, old in existing.items():                    # a service row the user deleted from the form
         if sid not in used_old and old["sof_file"]:
@@ -2147,6 +2327,13 @@ def _write_children(db, cid, contacts, services, custom1):
     # and any termination the account manager set. A new client has no
     # old rows, so a fresh SOF starts pending.
     old_sof = {r["id"]: r for r in db.execute("SELECT * FROM client_services WHERE client_id=?", (cid,)).fetchall()}
+    # Build 129: the work-order histories survive a rebuild — they are
+    # carried over to the rebuilt SOF by SOF number, which is the
+    # identity that survives, with their original upload dates and
+    # uploaders.
+    _wo_hist = {s["sof_number"]: db.execute(
+        "SELECT work_order_file, uploaded_by, uploaded_at FROM client_sof_work_orders "
+        "WHERE sof_id=? ORDER BY id", (s["id"],)).fetchall() for s in old_sof.values()}
     db.execute("DELETE FROM client_services WHERE client_id=?", (cid,))
     db.execute("DELETE FROM client_field_values WHERE client_id=?", (cid,))
     _write_contacts(db, cid, contacts)
@@ -2179,6 +2366,12 @@ def _write_children(db, cid, contacts, services, custom1):
         # file, and the one each rebuild carries.
         if r.get("file_json"):
             _record_sof_file(db, nid, r["file_json"], None, g.user["id"])
+        # Build 129: the SOF's work-order history carries over to the
+        # rebuilt SOF, and a file this save uploads joins it.
+        for _w in _wo_hist.get(r["sof_number"], []):
+            _record_work_order(db, nid, _w["work_order_file"], None, _w["uploaded_by"], _w["uploaded_at"])
+        if r.get("work_order_file"):
+            _record_work_order(db, nid, r["work_order_file"], None, g.user["id"])
     _save_custom(db, cid, "client", cid, custom1 or {})
 
 
@@ -2441,6 +2634,9 @@ def _edit_services(db, c, roles):
                     _write_format(db, _nid, row.get("format"))
                     # Build 126: its Commercial Details go with it too.
                     _write_commercial(db, _nid, row.get("commercial"))
+                    # Build 129: the work order file joins its history.
+                    if row.get("work_order_file"):
+                        _record_work_order(db, _nid, row["work_order_file"], None, g.user["id"])
                     _history(db, cid, g.user, f"SOF {new['sof_number']} added by the portal admin",
                              "Activated." if _st == "activated" else "Pending — set its activation date from the Dates form.")
                 else:
@@ -2524,6 +2720,10 @@ def _edit_services(db, c, roles):
                 # SOF's file history — the old one stays downloadable.
                 if new.get("sof_file") and new["sof_file"] != (old["sof_file"] or None):
                     _record_sof_file(db, sid, new["sof_file"], None, g.user["id"])
+                # Build 129: a work order file the portal admin replaces
+                # joins the work-order history — the old one stays.
+                if row.get("work_order_file") and row["work_order_file"] != (old.get("work_order_file") or None):
+                    _record_work_order(db, sid, row["work_order_file"], None, g.user["id"])
                 # Build 123: the SOF's Internet format goes with the change.
                 _write_format(db, sid, _fmt)
                 # Build 126: its Commercial Details go with the change too.
@@ -3014,92 +3214,188 @@ def sof_dates(cid, sid):
 @bp.route("/<int:cid>/sof/<int:sid>/edit", methods=["GET", "POST"])
 @login_required
 def sof_edit(cid, sid):
-    """The account manager edits ONE activated or terminated SOF on a finished client —
-    its fields, its activation date, and its termination date, commercial impact date and
-    termination reason. Build 110: as soon as the account manager saves,
-    the SOF goes to pending and the Sales admin is told the SOF number
-    and what changed. The SOF itself keeps its old values until the
-    change has run the whole flow. The portal admin's change applies at
-    once. Build 112: every edit carries a new SOF file — the account
-    manager must upload one, even for a date-only change; the old file
-    stays downloadable, it is not replaced. Build 113: the activation
-    date is editable here too — it lands when the Sales admin approves,
-    and Revenue Assurance may change it again before forwarding the
-    change to Finance. Build 121: the contacts change here too — every
-    contact except the account manager, which cannot change after
-    approval. The contact change is staged with the SOF and lands when
-    the Sales admin approves it (or at once for the portal admin)."""
+    """The account manager edits ONE SOF — its client information,
+    contacts, services format and commercial details, one under
+    another on a single page, the same fields and controls as when
+    the SOF was created (build 129). Build 110: as soon as the
+    account manager saves, the SOF goes to pending and the Sales
+    admin is told the SOF number and what changed. The SOF itself
+    keeps its old values until the change has run the whole flow.
+    The portal admin's change applies at once. Build 112: every
+    edit carries a new SOF file — the account manager must upload
+    one, even for a date-only change; the old file stays
+    downloadable, it is not replaced. Build 113: the activation
+    date is editable here too — it lands when the Sales admin
+    approves, and Revenue Assurance may change it again before
+    forwarding the change to Finance. Build 121: the contacts
+    change here too — every contact except the account manager,
+    which cannot change after approval. The contact change is
+    staged with the SOF and lands when the Sales admin approves it
+    (or at once for the portal admin). Build 129: the account
+    manager may also open this edit before the Sales admin approves
+    the client, or after the client was rejected — then the change
+    saves straight away, nothing is approved yet — and the edit
+    carries the client information, the services format and the
+    Commercial Details too, staged with the SOF and landing on
+    approval. The work order is not part of the staged change: it
+    is uploaded and deleted from this page and takes effect at
+    once."""
     db, c, roles = _load(cid)
     row = db.execute("SELECT * FROM client_services WHERE id=? AND client_id=?", (sid, cid)).fetchone()
     if row is None:
         abort(404)
-    am = c.get("account_manager_id") == g.user["id"]
     portal_admin = is_portal_admin(g.user)
-    if c["status"] != "completed" or not (portal_admin or (am and row["status"] in ("activated", "terminated"))):
+    if not _can_edit_sof(db, g.user, c, row):
         abort(403)
+    # Build 129: before the Sales admin approves, or after a rejection,
+    # nothing is approved yet, so the account manager's change saves
+    # straight away. On a finished client the change is staged.
+    direct_save = not portal_admin and c["status"] in ("pending", "rejected")
+    _fields = {p: _form_fields(db, p) for p in (1, 2)}
+    _fmap = {fld["field_key"]: fld for p in (1, 2) for fld in _fields[p] if fld["field_key"]}
     if request.method == "GET":
         _departments, _contact_depts, _users_info = _contacts_form_data(db)
         _cur = _contacts_from_db(db, cid)
-        _contacts = {side: [r for r in _cur[side] if r["ctype"] != "account_manager"]
+        _contacts = {side: [r for r in _cur[side] if direct_save or r["ctype"] != "account_manager"]
                      for side, _l in CONTACT_SIDES}
-        return render_template("sof_edit.html", c=c, s=row, f=_file_info(row["sof_file"]), back=_link(cid),
-                               portal_admin=portal_admin, contacts=_contacts,
+        _r = dict(row)
+        _r["format"] = _format_from_db(db, sid)
+        _r["commercial"] = _commercial_from_db(db, sid)
+        _r["approver"] = _sof_approver(db, c, sid)
+        _r["work_order_file"] = row.get("work_order_file") or ""
+        _r["work_order_file_name"] = (_file_info(row.get("work_order_file")) or {}).get("original", "")
+        return render_template("sof_edit.html", c=c, s=row, r=_r, f=_file_info(row["sof_file"]), back=_link(cid),
+                               portal_admin=portal_admin, direct_save=direct_save,
+                               contacts=_contacts,
                                contact_partial={side: [] for side, _l in CONTACT_SIDES},
                                departments=_departments, contact_depts=_contact_depts, users_info=_users_info,
                                contact_sides=CONTACT_SIDES, contact_kinds=CONTACT_KINDS,
                                contact_kind_label=CONTACT_KIND_LABEL,
-                               dept_names={d["id"]: d["name"] for d in _departments})
-    new = {"sof_number": _clean(request.form.get("sof_number"), 255),
-           "service": _clean(request.form.get("service"), 255),
-           # Build 109: no Service type box — the short name is the Service itself.
-           "service_type": _clean(request.form.get("service"), 255),
-           "service_description": (request.form.get("service_description") or "").strip()[:2000],
-           "details": (request.form.get("details") or "").strip()[:2000],
-           # Build 113: the activation date is set here when it changes —
-           # it lands when the Sales admin approves, and Revenue Assurance
-           # may change it again before forwarding the change to Finance.
-           # A finished SOF always has one, so it cannot be cleared here.
-           "activation_date": (request.form.get("activation_date") or "").strip(),
+                               dept_names={d["id"]: d["name"] for d in _departments},
+                               fmap=_fmap, service_types=SERVICE_TYPES,
+                               work_orders=_work_order_uploads(db, sid))
+    f = request.form
+    # The SOF's own fields — the Service Type dropdown IS the service
+    # now (build 123), and the Dates block posts the Billing Mode and
+    # the three dates. The service end date IS the termination date
+    # column. The service description and details are no longer
+    # collected on the form — the stored values stand.
+    new = {"sof_number": _clean(f.get("sof_number"), 255),
+           "service": _clean(f.get("service_type"), 255),
+           "service_type": _clean(f.get("service_type"), 255),
+           "service_description": row.get("service_description") or "",
+           "details": row.get("details") or "",
+           "billing_type": _clean(f.get("sof_billing_type"), 16),
+           "activation_date": (f.get("sof_activation_date") or "").strip(),
            "status": row.get("status") or "",
-           "termination_date": (request.form.get("termination_date") or "").strip(),
-           "commercial_impact_date": (request.form.get("commercial_impact_date") or "").strip(),
-           "termination_reason": (request.form.get("termination_reason") or "").strip()[:2000]}
+           "termination_date": (f.get("sof_service_end_date") or "").strip(),
+           "commercial_impact_date": (f.get("sof_commercial_impact_date") or "").strip(),
+           "termination_reason": (f.get("termination_reason") or "").strip()[:2000]}
     errors = []
-    for key, label in (("sof_number", "SOF number"), ("service", "Service"),
-                       ("service_description", "Service description"),
-                       ("activation_date", "Activation date")):
-        if not new[key]:
-            errors.append(f"{label} is required.")
+    if not new["sof_number"]:
+        errors.append("SOF number is required.")
+    if not new["service"]:
+        errors.append("Pick a Service Type.")
+    if new["billing_type"] not in ("", "Prepaid", "Postpaid"):
+        errors.append("Billing Mode must be Prepaid or Postpaid.")
+        new["billing_type"] = ""
     for key, label in (("activation_date", "Activation date"),
-                       ("termination_date", "Termination date"),
+                       ("termination_date", "Service end date"),
                        ("commercial_impact_date", "Commercial impact date")):
         if new[key]:
             try:
                 datetime.strptime(new[key], "%Y-%m-%d")
             except ValueError:
                 errors.append(f"{label} does not look like a date.")
+    # A finished SOF always has an activation date, so it cannot be
+    # cleared here; a SOF still waiting for approval may have none yet.
+    if row.get("activation_date") and not new["activation_date"]:
+        errors.append("Activation date is required.")
     if new["sof_number"] and new["sof_number"].lower() != (row["sof_number"] or "").lower():
         clash = db.execute("SELECT id FROM client_services WHERE LOWER(sof_number)=? AND id<>?",
                            (new["sof_number"].lower(), sid)).fetchone()
         if clash:
             errors.append(f"SOF number {new['sof_number']} is already used on another client.")
-    # Build 121: the contacts change here too — every contact except the
-    # account manager. The technical and billing contacts must still be
-    # there in each table; Others stays optional. When no contact table
-    # is posted at all (an edit that only touches the SOF), the contacts
-    # stand as they are.
+    # The client information — the same fields as the create form's
+    # Client page. The account manager comes from the HRC contacts
+    # below, as on the create form.
+    _client = {"client_name": _clean(f.get("client_name"), 255),
+               "business_type": _clean(f.get("business_type"), 255),
+               "phone": _clean(f.get("phone"), 255),
+               "email": _clean(f.get("email"), 255),
+               "address": (f.get("address") or "").strip()[:2000],
+               "notes": (f.get("notes") or "").strip()[:4000],
+               "bin": _clean(f.get("bin"), 255),
+               "bin_address": (f.get("bin_address") or "").strip()[:2000],
+               "tin": _clean(f.get("tin"), 255)}
+    # Build 129: a Client Information field the admin removed from the
+    # form (build 95) is not on this page either — the stored value
+    # stands, so saving here never wipes it.
+    for _k in ("business_type", "phone", "email", "address", "notes"):
+        if _k not in _fmap:
+            _client[_k] = c.get(_k) or ""
+    if not _client["client_name"]:
+        errors.append("Client name is required.")
+    if _client["email"] and "@" not in _client["email"]:
+        errors.append("The client email does not look right.")
+    # Build 129: the other Client Information fields follow the same
+    # rules as on the New client form (the admin's required flags).
+    for _key in ("business_type", "phone", "email", "address", "notes"):
+        _fld = _fmap.get(_key)
+        if _fld is None:
+            continue
+        _err = _check_value(_client.get(_key, ""), _fld, "Client Information: " + _fld["name"])
+        if _err:
+            errors.append(_err)
+    # The services format and the Commercial Details — the same
+    # controls as the create form's Services and Commercial Details
+    # pages, read by the same helpers.
+    if new["service_type"] in FORMAT_TYPES:
+        _fmt = _read_sof_format(f, 0, errors)
+        _fmt.update(_format_legacy(db, sid))
+        new["format"] = _fmt
+    elif new["service_type"] != row.get("service") and new["service_type"] in SERVICE_TYPES:
+        # The type moved to a real service with no format (IPTSP,
+        # Mail, Domain Hosting) — the format goes.
+        new["format"] = _blank_format()
+    else:
+        # The type is unchanged, or it is a legacy spelling of the
+        # same service (the lowercase "internet" a build-102 change
+        # carries) — the stored format stands.
+        new["format"] = _format_from_db(db, sid)
+    new["commercial"] = _read_commercial(f, 0, errors)
+    # The contacts — every contact except the account manager on a
+    # finished client (build 121); all of them before approval, when
+    # nothing is locked yet. When no contact table is posted at all
+    # (an edit that only touches the SOF), the contacts stand.
     _cur = _contacts_from_db(db, cid)
-    _old_contacts = {side: [r for r in _cur[side] if r["ctype"] != "account_manager"]
+    _old_contacts = {side: [r for r in _cur[side] if direct_save or r["ctype"] != "account_manager"]
                      for side, _l in CONTACT_SIDES}
-    if "c_client_type" in request.form or "c_hrc_type" in request.form:
+    if "c_client_type" in f or "c_hrc_type" in f:
         _contacts, _edit, _cerr = _read_contact_tables(
-            db, request.form, "Contacts", ("technical", "billing"), allow_am=False)
+            db, f, "Contacts", (CONTACT_REQUIRED_KINDS if direct_save else ("technical", "billing")),
+            allow_am=direct_save)
         errors.extend(_cerr)
     else:
         _contacts, _edit = _old_contacts, {side: [] for side, _l in CONTACT_SIDES}
-    # Build 112: the SOF file is uploaded here, and it is required for
-    # the account manager — every edit carries a new SOF file, even a
-    # date-only one. The portal admin may leave it off.
+    _hrc_am = next((r for r in _contacts.get("hrc", []) if r["ctype"] == "account_manager"), None)
+    if _hrc_am:
+        _client["account_manager_id"] = _hrc_am.get("user_id")
+        _client["am_full_name"] = _hrc_am.get("name") or ""
+        _client["am_designation"] = _hrc_am.get("designation") or ""
+        _client["am_phone"] = _hrc_am.get("phone") or ""
+        _client["am_email"] = _hrc_am.get("email") or ""
+    else:
+        _client["account_manager_id"] = c.get("account_manager_id")
+        _client["am_full_name"] = c.get("am_full_name") or c.get("am_name") or ""
+        _client["am_designation"] = c.get("am_designation") or ""
+        _client["am_phone"] = c.get("am_phone") or ""
+        _client["am_email"] = c.get("am_email") or ""
+    new["client"] = _client
+    # The SOF file — required for the account manager on a finished
+    # client (build 112: every edit carries a new SOF file). Before
+    # approval the SOF may have no file yet, so it is optional there,
+    # and the portal admin may leave it off.
     upload = request.files.get("sof_file")
     has_upload = bool(upload and upload.filename)
     file_json = None
@@ -3111,22 +3407,39 @@ def sof_edit(cid, sid):
             errors.append(_err)
         else:
             file_name = (_file_info(file_json) or {}).get("original", "")
-    elif not portal_admin:
+    elif not portal_admin and not direct_save:
         errors.append("Upload the SOF file for this change.")
+    # The helpers say "Page 2" and "Page 3" — this page has no steps,
+    # so the errors name the part instead.
+    errors = [e.replace("Page 2: ", "Services: ", 1).replace("Page 3: ", "Commercial Details: ", 1)
+              for e in errors]
     if errors:
         if file_json:
             _remove_files([(_file_info(file_json) or {}).get("stored")])
         for e in errors:
             flash(e, "error")
         _departments, _contact_depts, _users_info = _contacts_form_data(db)
-        return render_template("sof_edit.html", c=c, s={**dict(row), **new}, f=_file_info(row["sof_file"]),
-                               back=_link(cid), portal_admin=portal_admin, contacts=_contacts,
-                               contact_partial=_edit, departments=_departments,
-                               contact_depts=_contact_depts, users_info=_users_info,
-                               contact_sides=CONTACT_SIDES, contact_kinds=CONTACT_KINDS,
-                               contact_kind_label=CONTACT_KIND_LABEL,
-                               dept_names={d["id"]: d["name"] for d in _departments})
+        _r = dict(row)
+        _r.update(new)
+        _r["format"] = new.get("format") or _blank_format()
+        _r["commercial"] = new.get("commercial") or _blank_commercial()
+        _r["approver"] = _sof_approver(db, c, sid)
+        _c = dict(c)
+        _c.update(_client)
+        return render_template("sof_edit.html", c=_c, s=_r, r=_r,
+                               f=_file_info(row["sof_file"]), back=_link(cid),
+                               portal_admin=portal_admin, direct_save=direct_save,
+                               contacts=_contacts, contact_partial=_edit,
+                               departments=_departments, contact_depts=_contact_depts,
+                               users_info=_users_info, contact_sides=CONTACT_SIDES,
+                               contact_kinds=CONTACT_KINDS, contact_kind_label=CONTACT_KIND_LABEL,
+                               dept_names={d["id"]: d["name"] for d in _departments},
+                               fmap=_fmap, service_types=SERVICE_TYPES,
+                               work_orders=_work_order_uploads(db, sid))
     old = _sof_snapshot(row)
+    old["client"] = _client_snapshot(c)
+    old["format"] = _format_from_db(db, sid)
+    old["commercial"] = _commercial_from_db(db, sid)
     old["contacts"] = _old_contacts
     new["contacts"] = _contacts
     diff = _sof_change_text(old, new)
@@ -3141,11 +3454,13 @@ def sof_edit(cid, sid):
     if diff == "No fields changed.":
         flash("Nothing changed.", "ok")
         return redirect(_link(cid))
-    if portal_admin:
-        # The portal admin is the authority: the change applies at once,
-        # and a termination takes effect at once. Build 113: the
-        # activation date the admin set lands here too.
-        status = "terminated" if new["termination_date"] else ("activated" if new["activation_date"] else "pending")
+    if portal_admin or direct_save:
+        # The change applies at once — the portal admin is the
+        # authority, and before approval nothing is approved yet.
+        # Build 113: the activation date the admin set lands here too.
+        status = row.get("status") or "pending"
+        if portal_admin:
+            status = "terminated" if new["termination_date"] else ("activated" if new["activation_date"] else "pending")
         db.execute("UPDATE client_services SET sof_number=?, service=?, service_type=?, service_description=?, "
                    "details=?, sof_file=?, activation_date=?, termination_date=?, commercial_impact_date=?, "
                    "termination_reason=?, status=? WHERE id=? AND client_id=?",
@@ -3155,16 +3470,21 @@ def sof_edit(cid, sid):
                     new["activation_date"] or None,
                     new["termination_date"] or None, new["commercial_impact_date"] or None,
                     new["termination_reason"] or None, status, sid, cid))
-        # Build 112: a file the portal admin replaces joins the SOF's
-        # file history — the old one stays downloadable.
+        # Build 112: a file replaced joins the SOF's file history —
+        # the old one stays downloadable.
         if has_upload and file_json != (row["sof_file"] or None):
             _record_sof_file(db, sid, file_json, None, g.user["id"])
-        # Build 121: the staged contacts apply at once too — the
-        # account manager rows stay as they are.
-        _apply_contacts(db, cid, new["contacts"])
-        _history(db, cid, g.user, f"SOF {row['sof_number']} changed by the portal admin", diff)
-        notify(db, {c["account_manager_id"]} | set(_sales_admin_ids(db)),
-               f"The portal admin changed SOF {row['sof_number']} of '{c['client_name']}': {diff}",
+        # Build 129: the format, the Commercial Details, the contacts
+        # and the client information land with the SOF fields.
+        _write_format(db, sid, new.get("format"))
+        _write_commercial(db, sid, new.get("commercial"))
+        _apply_contacts(db, cid, new["contacts"], allow_am=direct_save)
+        _apply_client(db, cid, new["client"])
+        _history(db, cid, g.user,
+                 f"SOF {row['sof_number']} changed by the portal admin" if portal_admin
+                 else f"SOF {row['sof_number']} changed by the account manager", diff)
+        notify(db, {c["owner_id"]} | {c["account_manager_id"]} | set(_sales_admin_ids(db)),
+               f"SOF {row['sof_number']} of '{c['client_name']}' was changed: {diff}",
                _link(cid), skip=g.user["id"])
         db.commit()
         flash("Saved. The change applies at once.", "ok")
@@ -3183,7 +3503,6 @@ def sof_edit(cid, sid):
     db.commit()
     flash("Saved. The SOF is now pending and the Sales admin will approve or reject this change.", "ok")
     return redirect(_link(cid))
-
 
 @bp.route("/<int:cid>/sof-edit/<int:eid>/approve", methods=["POST"])
 @login_required
@@ -3239,6 +3558,16 @@ def sof_edit_approve(cid, eid):
         # old one stays on disk and downloadable.
         if new.get("sof_file") and new["sof_file"] != (row["sof_file"] or None):
             _record_sof_file(db, edit["service_id"], new["sof_file"], eid, edit["editor_id"])
+        # Build 129: a change that carries the services format, the
+        # Commercial Details or the client information lands them too
+        # — a format change used to be flagged in the diff but never
+        # landed on approval.
+        if new.get("format") is not None:
+            _write_format(db, edit["service_id"], new["format"])
+        if new.get("commercial") is not None:
+            _write_commercial(db, edit["service_id"], new["commercial"])
+        if new.get("client") is not None:
+            _apply_client(db, cid, new["client"])
     else:
         num = new["sof_number"]
         pos = db.execute("SELECT COALESCE(MAX(position), -1)+1 FROM client_services WHERE client_id=?",
@@ -3267,6 +3596,10 @@ def sof_edit_approve(cid, eid):
         _write_format(db, nid, new.get("format"))
         # Build 126: its Commercial Details land with it too.
         _write_commercial(db, nid, new.get("commercial"))
+        # Build 129: the new SOF's work order file is the first row of
+        # its work-order history.
+        if new.get("work_order_file"):
+            _record_work_order(db, nid, new["work_order_file"], eid, edit["editor_id"])
     if new.get("contacts") is not None:
         _apply_contacts(db, cid, new["contacts"])
     db.execute("UPDATE client_sof_edits SET status='approved', decided_by=?, "
@@ -3566,6 +3899,97 @@ def sof_san_download(cid, sid):
     return _send_stored(info)
 
 
+@bp.route("/<int:cid>/sof/<int:sid>/work-order/download")
+@login_required
+def sof_work_order_download(cid, sid):
+    """Build 129: download one work order file — ?up=<history id> for
+    one earlier file, without it the SOF's current work order."""
+    db, c, roles = _load(cid)
+    row = db.execute("SELECT * FROM client_services WHERE id=? AND client_id=?", (sid, cid)).fetchone()
+    if row is None:
+        abort(404)
+    up = request.args.get("up", type=int)
+    info = None
+    if up:
+        _u = db.execute("SELECT * FROM client_sof_work_orders WHERE id=? AND sof_id=?", (up, sid)).fetchone()
+        info = _file_info(_u["work_order_file"]) if _u else None
+    if info is None:
+        info = _file_info(row["work_order_file"])
+    if info is None:
+        abort(404)
+    return _send_stored(info)
+
+
+@bp.route("/<int:cid>/sof/<int:sid>/work-order/upload", methods=["POST"])
+@login_required
+def sof_work_order_upload(cid, sid):
+    """Build 129: the account manager uploads a new work order from
+    the SOF Edit page. It joins the history at once — the old ones
+    stay, each with its upload date — and becomes the SOF's current
+    work order file. A file change, like the SOF file uploads: it does
+    not go through the approval flow."""
+    db, c, roles = _load(cid)
+    row = db.execute("SELECT * FROM client_services WHERE id=? AND client_id=?", (sid, cid)).fetchone()
+    if row is None:
+        abort(404)
+    if not _can_edit_sof(db, g.user, c, row):
+        abort(403)
+    upload = request.files.get("work_order_file")
+    if not upload or not upload.filename:
+        flash("Choose a work order file to upload.", "error")
+        return redirect(url_for("clients.sof_edit", cid=cid, sid=sid))
+    _dept = db.execute("SELECT * FROM departments WHERE id=?", (c["department_id"],)).fetchone()
+    file_json, _err = routes_deptdb._save_ddb_file(upload, _dept)
+    if _err:
+        flash(_err, "error")
+        return redirect(url_for("clients.sof_edit", cid=cid, sid=sid))
+    db.execute("UPDATE client_services SET work_order_file=? WHERE id=?", (file_json, sid))
+    _record_work_order(db, sid, file_json, None, g.user["id"])
+    _history(db, cid, g.user, f"Work order uploaded for SOF {row['sof_number']}",
+             (_file_info(file_json) or {}).get("original", ""))
+    db.commit()
+    flash("Work order uploaded. The old ones are still there.", "ok")
+    return redirect(url_for("clients.sof_edit", cid=cid, sid=sid))
+
+
+@bp.route("/<int:cid>/sof/<int:sid>/work-order/<int:wid>/delete", methods=["POST"])
+@login_required
+def sof_work_order_delete(cid, sid, wid):
+    """Build 129: the account manager deletes one work order from the
+    SOF Edit page. The entry goes; when it was the SOF's current file,
+    the newest remaining work order becomes the current one (or none
+    when it was the last). The file itself leaves the disk once no
+    work order row points at it any more."""
+    db, c, roles = _load(cid)
+    row = db.execute("SELECT * FROM client_services WHERE id=? AND client_id=?", (sid, cid)).fetchone()
+    if row is None:
+        abort(404)
+    if not _can_edit_sof(db, g.user, c, row):
+        abort(403)
+    wo = db.execute("SELECT * FROM client_sof_work_orders WHERE id=? AND sof_id=?", (wid, sid)).fetchone()
+    if wo is None:
+        flash("That work order is already gone.", "error")
+        return redirect(url_for("clients.sof_edit", cid=cid, sid=sid))
+    _name = (_file_info(wo["work_order_file"]) or {}).get("original", "")
+    _stored = (_file_info(wo["work_order_file"]) or {}).get("stored")
+    db.execute("DELETE FROM client_sof_work_orders WHERE id=?", (wid,))
+    _left = db.execute("SELECT * FROM client_sof_work_orders WHERE sof_id=? ORDER BY id DESC LIMIT 1",
+                       (sid,)).fetchone()
+    db.execute("UPDATE client_services SET work_order_file=? WHERE id=?",
+               (_left["work_order_file"] if _left else None, sid))
+    _history(db, cid, g.user, f"Work order deleted for SOF {row['sof_number']}", _name)
+    db.commit()
+    if _stored:
+        _still = db.execute("SELECT COUNT(*) FROM client_sof_work_orders WHERE work_order_file=?",
+                            (wo["work_order_file"],)).fetchone()[0]
+        _still += db.execute("SELECT COUNT(*) FROM client_services WHERE work_order_file=?",
+                             (wo["work_order_file"],)).fetchone()[0]
+        if not _still:
+            _remove_files([_stored])
+    flash("Work order deleted.", "ok")
+    return redirect(url_for("clients.sof_edit", cid=cid, sid=sid))
+
+
 # ---------------------------------------------------------------- one SOF: its own page (build 105)
 @bp.route("/<int:cid>/sof/<int:sid>/view")
 @login_required
@@ -3588,6 +4012,17 @@ def sof_view(cid, sid):
          "by": (db.execute("SELECT full_name FROM users WHERE id=?", (u["uploaded_by"],)).fetchone() or {}).get("full_name") if u["uploaded_by"] else None,
          "at": u["uploaded_at"], "edit_id": u["edit_id"]}
         for u in db.execute("SELECT * FROM client_sof_san_uploads WHERE sof_id=? ORDER BY id", (sid,)).fetchall()]
+    # Build 129: the whole SOF on one page — the client information,
+    # the services and the commercial details, one under another, the
+    # same three parts as the SOF PDF. The contacts, the format, the
+    # Commercial Details and the Sales admin who approved it are the
+    # same data the PDF is built from.
+    _dept_names = {d["id"]: d["name"] for d in db.execute("SELECT id, name FROM departments").fetchall()}
+    contacts = [dict(r, kind_label=CONTACT_KIND_LABEL.get(r.get("ctype") or "")) for r in db.execute(
+        "SELECT * FROM client_contacts WHERE client_id=? ORDER BY position, id", (cid,)).fetchall()]
+    for _r in contacts:
+        _r["department_name"] = (_dept_names.get(_r["department_id"]) if _r["side"] == "hrc"
+                                 else (_r.get("department_name") or ""))
     return render_template(
         "sof_view.html", c=c, s=row, f=_file_info(row["sof_file"]),
         sof_files=_sof_file_uploads(db, sid),
@@ -3598,6 +4033,16 @@ def sof_view(cid, sid):
         fields=_fields,
         fmap={fld["field_key"]: fld for p in (1, 2) for fld in _fields[p] if fld["field_key"]},
         custom=_load_custom(db, cid),
+        contacts=contacts, fmt=_format_from_db(db, sid),
+        commercial=_commercial_from_db(db, sid),
+        approver=_sof_approver(db, c, sid),
+        work_orders=_work_order_uploads(db, sid),
+        can_edit=_can_edit_sof(db, g.user, c, row),
+        # Build 129: the edited PDF is offered only while the change
+        # is still waiting for the Sales admin — once approved, the
+        # regular PDF IS the edited one.
+        open_edit=db.execute("SELECT * FROM client_sof_edits WHERE service_id=? AND status='awaiting' "
+                             "ORDER BY id DESC LIMIT 1", (sid,)).fetchone(),
         back=_link(cid))
 
 
@@ -3639,11 +4084,16 @@ def _sof_approver(db, c, sof_id):
             "signature_data_uri": sig_uri}
 
 
-def _build_sof_pdf(db, c, s):
+def _build_sof_pdf(db, c, s, overlay=None):
     """The SOF's PDF (build 128, approved in sof-pdf-preview.jpg):
     three pages — the client information, the services, and the
     commercial details with the two signature blocks. Built fresh on
-    every download."""
+    every download. Build 129: with `overlay` — one staged SOF
+    change's new values — the PDF is built from the edited version
+    instead: the client, the SOF, the contacts, the format and the
+    Commercial Details all come from the staged change where it
+    carries them, and the Sales admin's signature block stays blank,
+    since this change is not approved yet."""
     contacts = [dict(r, kind_label=CONTACT_KIND_LABEL.get(r.get("ctype") or "", "")) for r in db.execute(
         "SELECT * FROM client_contacts WHERE client_id=? ORDER BY position, id", (c["id"],)).fetchall()]
     custom = _load_custom(db, c["id"])
@@ -3664,14 +4114,37 @@ def _build_sof_pdf(db, c, s):
                "termination_date": str(s["termination_date"])[:10] if s.get("termination_date") else "",
                "work_order_file": (_file_info(s.get("work_order_file")) or {}).get("original", ""),
                "created_at": str(c["created_at"])[:10] if c["created_at"] else ""}
+    fmt = _format_from_db(db, s["id"])
+    commercial = _commercial_from_db(db, s["id"])
+    approver = _sof_approver(db, c, s["id"])
+    if overlay:
+        new = overlay
+        if new.get("contacts") is not None:
+            contacts = [dict(r, kind_label=CONTACT_KIND_LABEL.get(r.get("ctype") or "", ""))
+                        for side, _sl in CONTACT_SIDES for r in new["contacts"].get(side, [])]
+        _cl = new.get("client") or {}
+        for _k in ("client_name", "business_type", "phone", "email", "address", "notes",
+                   "bin", "bin_address", "tin"):
+            if _cl.get(_k) is not None:
+                client[_k] = _cl[_k] or ""
+        if _cl.get("am_full_name"):
+            client["account_manager"] = _cl["am_full_name"]
+        for _k in ("sof_number", "service", "service_type", "billing_type",
+                   "activation_date", "commercial_impact_date", "termination_date", "details"):
+            if new.get(_k) is not None:
+                service[_k] = new[_k] or ""
+        if new.get("format") is not None:
+            fmt = new["format"]
+        if new.get("commercial") is not None:
+            commercial = new["commercial"]
+        # The change is not approved yet — no Sales admin signature.
+        approver = None
     code = s["public_code"] or ""
     qr = external_url(db, "clients.sof_code_page", code=code) if code else ""
     return exports.sof_pdf(client, service, contacts, custom_vals, code,
                            setting_get(db, "company_name", config.DEFAULT_COMPANY_NAME),
                            config.DEFAULT_COMPANY_ADDRESS, qr,
-                           fmt=_format_from_db(db, s["id"]),
-                           commercial=_commercial_from_db(db, s["id"]),
-                           approver=_sof_approver(db, c, s["id"]))
+                           fmt=fmt, commercial=commercial, approver=approver)
 
 
 def _sof_with_code(db, cid, sid):
@@ -3699,6 +4172,27 @@ def sof_pdf(cid, sid):
     from flask import Response
     resp = Response(_build_sof_pdf(db, c, s), mimetype="application/pdf")
     resp.headers["Content-Disposition"] = f'attachment; filename="{s["sof_number"] or "sof"}.pdf"'
+    return resp
+
+
+@bp.route("/<int:cid>/sof/<int:sid>/pdf-edited")
+@login_required
+def sof_pdf_edited(cid, sid):
+    """Build 129: download the edited SOF's PDF — the staged change's
+    version, while the change is still waiting for approval. Once the
+    change is approved, the regular PDF IS the edited one."""
+    db, c, roles = _load(cid)
+    s = _sof_with_code(db, cid, sid)
+    if s is None:
+        abort(404)
+    edit = db.execute("SELECT * FROM client_sof_edits WHERE service_id=? AND status='awaiting' "
+                      "ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+    if edit is None:
+        abort(404)
+    new = json.loads(edit["new_values"])
+    from flask import Response
+    resp = Response(_build_sof_pdf(db, c, s, overlay=new), mimetype="application/pdf")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{s["sof_number"] or "sof"}-edited.pdf"'
     return resp
 
 

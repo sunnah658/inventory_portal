@@ -1,39 +1,530 @@
 {% extends "base.html" %}
 {% from "_design6.html" import quick_card with context %}
 {% from "_contacts_tables.html" import contacts_table, contacts_script with context %}
+{% from "_sof_format.html" import sof_body with context %}
+{% from "_commercial.html" import commercial_body with context %}
 {% block title %}Edit SOF {{ s['sof_number'] }} · {{ c['client_name'] }}{% endblock %}
 {% block content %}
 <div class="tw"><div>
 <div class="card">
   <h1>Edit SOF {{ s['sof_number'] }} · {{ c['client_name'] }}</h1>
-  <p class="hint" style="margin-bottom:14px">Only this SOF and the client's contacts are affected — the client itself stays as it is, and the account manager cannot change here. <span class="req">*</span> means required. Set the activation date here if it changes — Revenue Assurance can still change it before the change goes to Finance.{% if not portal_admin %} Upload a new SOF file with this change — it is required, even when you only change a date. The old file stays downloadable.{% endif %}</p>
-  <form method="post" enctype="multipart/form-data">
+  <p class="hint" style="margin-bottom:14px">{% if portal_admin %}The four parts below are the same fields as when this SOF was created, one under another. As portal admin, this change applies at once, and a termination takes effect at once.{% elif direct_save %}The four parts below are the same fields as when this SOF was created, one under another. This client is still waiting for approval, so every contact can change here, including the account manager, and the change saves at once — nothing approved yet.{% else %}The four parts below are the same fields as when this SOF was created, one under another. The Sales admin approves or rejects this change. Once approved, this SOF goes to pending and Revenue Assurance may change the dates before forwarding it to Finance. A termination takes effect only then.{% endif %} <span class="req">*</span> means required.</p>
+  <form method="post" enctype="multipart/form-data" id="clientForm">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Client Information</h2>
     <div class="fm">
-      <div class="fd"><label>SOF number <span class="req">*</span></label><input name="sof_number" type="text" maxlength="255" value="{{ s['sof_number'] }}" required></div>
-      <div class="fd"><label>Service <span class="req">*</span></label><input name="service" type="text" maxlength="255" value="{{ s['service'] }}" required></div>
-      <div class="fd full"><label>Service description <span class="req">*</span></label><textarea name="service_description" rows="2" required>{{ s['service_description'] or '' }}</textarea></div>
-      <div class="fd full"><label>Details</label><textarea name="details" rows="2">{{ s['details'] or '' }}</textarea></div>
-      <div class="fd full"><label>SOF file{% if not portal_admin %} <span class="req">*</span>{% endif %}</label><input name="sof_file" type="file"{% if not portal_admin %} required{% endif %}>{% if f %}<div class="sub">Now: {{ f['original'] }} — the new file is kept alongside it, the old one stays downloadable.</div>{% endif %}</div>
-      <div class="fd"><label>Activation date <span class="req">*</span></label><input name="activation_date" type="date" value="{{ (s['activation_date']|string)[:10] if s['activation_date'] else '' }}" required></div>
-      <div class="fd"><label>Termination date</label><input name="termination_date" type="date" value="{{ (s['termination_date']|string)[:10] if s['termination_date'] else '' }}"></div>
-      <div class="fd"><label>Commercial impact date</label><input name="commercial_impact_date" type="date" value="{{ (s['commercial_impact_date']|string)[:10] if s['commercial_impact_date'] else '' }}"></div>
-      <div class="fd full"><label>Termination reason</label><textarea name="termination_reason" rows="2">{{ s['termination_reason'] or '' }}</textarea></div>
+      <div class="fd"><label>{{ fmap['client_name'].name }} <span class="req">*</span></label><input name="client_name" type="text" maxlength="255" value="{{ c['client_name'] }}" required></div>
+      {% if fmap.get('business_type') %}<div class="fd"><label>{{ fmap['business_type'].name }}{% if fmap['business_type'].required %} <span class="req">*</span>{% endif %}</label><input name="business_type" type="text" maxlength="255" value="{{ c['business_type'] or '' }}"></div>{% endif %}
+      {% if fmap.get('phone') %}<div class="fd"><label>{{ fmap['phone'].name }}{% if fmap['phone'].required %} <span class="req">*</span>{% endif %}</label><input name="phone" type="text" maxlength="255" value="{{ c['phone'] or '' }}"></div>{% endif %}
+      {% if fmap.get('email') %}<div class="fd"><label>{{ fmap['email'].name }}{% if fmap['email'].required %} <span class="req">*</span>{% endif %}</label><input name="email" type="email" maxlength="255" value="{{ c['email'] or '' }}"></div>{% endif %}
+      {% if fmap.get('address') %}<div class="fd full"><label>{{ fmap['address'].name }}{% if fmap['address'].required %} <span class="req">*</span>{% endif %}</label><textarea name="address" rows="2">{{ c['address'] or '' }}</textarea></div>{% endif %}
+      <div class="fd"><label>BIN</label><input name="bin" type="text" maxlength="255" value="{{ c['bin'] or '' }}"></div>
+      <div class="fd"><label>TIN</label><input name="tin" type="text" maxlength="255" value="{{ c['tin'] or '' }}"></div>
+      <div class="fd full"><label>BIN address</label><textarea name="bin_address" rows="2">{{ c['bin_address'] or '' }}</textarea></div>
+      {% if fmap.get('notes') %}<div class="fd full"><label>{{ fmap['notes'].name }}{% if fmap['notes'].required %} <span class="req">*</span>{% endif %}</label><textarea name="notes" rows="3">{{ c['notes'] or '' }}</textarea></div>{% endif %}
     </div>
     <h2 style="margin:18px 0 4px">Contacts</h2>
-    <p class="hint">Every contact except the account manager can change here. The contact change goes through the same approval as this SOF change, and lands when the Sales admin approves it.</p>
-    {{ contacts_table('client', contacts['client'], contact_partial['client'], False, False) }}
-    {{ contacts_table('hrc', contacts['hrc'], contact_partial['hrc'], False, False) }}
+    <p class="hint">{% if direct_save %}The client is still waiting for approval, so every contact can change here, including the account manager, and the change saves at once.{% else %}Every contact except the account manager can change here. The contact change goes through the same approval as this SOF change, and lands when the Sales admin approves it.{% endif %}</p>
+    {{ contacts_table('client', contacts['client'], contact_partial['client'], False, direct_save) }}
+    {{ contacts_table('hrc', contacts['hrc'], contact_partial['hrc'], False, direct_save) }}
+    <h2 style="margin:18px 0 4px">Services</h2>
+    <div id="serviceRows"><div class="svc" data-svc>
+      <div class="fm">
+        <div class="fd"><label>Service Type <span class="req">*</span></label>
+          <select name="service_type" data-svc-type required>
+            <option value="">Pick a type…</option>
+            {% for t in service_types %}<option value="{{ t }}"{{ ' selected' if t == r.service_type }}>{{ t }}</option>{% endfor %}
+            {% if r.service_type and r.service_type not in service_types %}<option value="{{ r.service_type }}" selected>{{ r.service_type }}</option>{% endif %}
+          </select></div>
+      </div>
+      <div data-svc-body{% if not r.service_type %} hidden{% endif %}>
+        {{ sof_body(0, r, fmap, False, False, show_wo=False) }}
+      </div>
+      <div class="fm">
+        <div class="fd full"><label>SOF file{% if not portal_admin and not direct_save %} <span class="req">*</span>{% endif %}</label><input name="sof_file" type="file"{% if not portal_admin and not direct_save %} required{% endif %}>{% if f %}<div class="sub">Now: {{ f['original'] }} — the new file is kept alongside it, the old one stays downloadable.</div>{% endif %}</div>
+        <div class="fd full"><label>Termination reason</label><textarea name="termination_reason" rows="2">{{ s['termination_reason'] or '' }}</textarea></div>
+      </div>
+      <div class="fmt-bar">WORK ORDER</div>
+      <div class="fmt-wo">
+        {% for wo in work_orders %}
+        <div class="wo-row">
+          <a class="b sm" href="{{ url_for('clients.sof_work_order_download', cid=c['id'], sid=s['id'], up=wo['id']) if wo['id'] else url_for('clients.sof_work_order_download', cid=c['id'], sid=s['id']) }}">Download {{ wo['file']['original'] }}</a>
+          {% if wo['at'] %}<span class="hint">Uploaded on {{ (wo['at']|string)[:10] }}{% if wo['by'] %} by {{ wo['by'] }}{% endif %}</span>{% endif %}
+          {% if wo['id'] %}<button class="b sm" type="submit" formaction="{{ url_for('clients.sof_work_order_delete', cid=c['id'], sid=s['id'], wid=wo['id']) }}" formmethod="post" formnovalidate onclick="return confirm('Delete this work order? The file is removed and the other work orders stay.')">Delete</button>{% endif %}
+        </div>
+        {% endfor %}
+        <label>Upload a work order</label>
+        <input type="file" name="work_order_file">
+        <button class="b sm p" type="submit" formaction="{{ url_for('clients.sof_work_order_upload', cid=c['id'], sid=s['id']) }}" formmethod="post" formnovalidate>Upload work order</button>
+        <span class="hint">A new upload is added alongside the earlier ones, labelled with today's date. It takes effect at once — it does not wait for the SOF approval.</span>
+      </div>
+    </div></div>
+    <h2 style="margin:18px 0 4px">Commercial Details</h2>
+    <div class="svc" data-pay-sec="0">
+      {{ commercial_body(0, r) }}
+    </div>
     {% if portal_admin %}<p class="hint">As portal admin, this change applies at once, and a termination takes effect at once.</p>
+    {% elif direct_save %}<p class="hint">This client is still waiting for approval, so the change saves at once — nothing approved yet.</p>
     {% else %}<p class="hint">The Sales admin approves or rejects this change. Once approved, this SOF goes to pending and Revenue Assurance may change the dates before forwarding it to Finance. A termination takes effect only then.</p>{% endif %}
-    <div class="acts"><a class="b" href="{{ back }}">Cancel</a> <button class="b p" type="submit">Save SOF change</button></div>
+    <div class="acts"><a class="b" href="{{ back }}">Cancel</a> <button class="b p" type="submit">Submit</button></div>
   </form>
+<script>
+(function(){
+  var form=document.getElementById('clientForm');
+  document.documentElement.classList.add('js');
+  // Build 123: each service's SOF row appears once a Service Type is
+  // picked; the format appears only for Internet/Data (a legacy
+  // "Internet" SOF too).
+  function isFmtType(v){return v==='Internet/Data'||v==='Internet';}
+  function syncSvc(){
+    document.querySelectorAll('[data-svc]').forEach(function(sec){
+      var sel=sec.querySelector('[data-svc-type]');
+      var has=!!(sel&&sel.value);
+      var body=sec.querySelector('[data-svc-body]');
+      if(body)body.hidden=!has;
+      var fmt=sec.querySelector('[data-svc-fmt]');
+      if(fmt)fmt.hidden=!(sel&&isFmtType(sel.value));
+    });
+  }
+  // Build 124: a service location's Name is picked from the locations
+  // above — the dropdown lists the names typed in the locations table.
+  // A name picked earlier stays on the list even after the location
+  // is renamed, so a save never drops it silently. Build 125: the
+  // Data Connectivity Location A and Location B dropdowns list the
+  // same names. Build 126: the GGC and FNA location dropdowns list
+  // the same names.
+  function syncSvcNames(){
+    document.querySelectorAll('[data-svc]').forEach(function(sec){
+      var names=[];
+      sec.querySelectorAll('input[name^="fmt_loc_name_"]').forEach(function(inp){
+        var v=inp.value.trim();
+        if(v&&names.indexOf(v)===-1)names.push(v);
+      });
+      sec.querySelectorAll('select[data-svc-name],select[data-dc-loc],select[data-ggc-name],select[data-fna-name]').forEach(function(sel){
+        var cur=sel.value;
+        sel.innerHTML='';
+        var blank=document.createElement('option'); blank.value=''; blank.textContent='Pick a location…';
+        sel.appendChild(blank);
+        names.forEach(function(n){
+          var o=document.createElement('option'); o.value=n; o.textContent=n; sel.appendChild(o);
+        });
+        if(cur&&names.indexOf(cur)===-1){
+          var o=document.createElement('option'); o.value=cur; o.textContent=cur; sel.appendChild(o);
+        }
+        sel.value=cur;
+      });
+    });
+  }
+  // Build 125: once a name is picked in a service location or in a
+  // Data Connectivity end and + Add is clicked, the picked row's
+  // dropdown is replaced by the picked name as static text — the value
+  // still posts through a hidden input with the same name, in the same
+  // cell, so the row order is unchanged. A frozen cell remembers which
+  // kind of dropdown it was, so a cloned row can get a fresh one back.
+  // Build 127: the GGC and FNA dropdowns freeze the same way.
+  function freezeRow(row){
+    row.querySelectorAll('select[data-svc-name],select[data-dc-loc],select[data-ggc-name],select[data-fna-name]').forEach(function(sel){
+      var v=sel.value;
+      if(!v)return;
+      var td=sel.parentNode;
+      var span=document.createElement('span');
+      span.className='fmt-static';
+      span.textContent=v;
+      span.setAttribute('data-frozen', sel.hasAttribute('data-svc-name')?'svc-name'
+        : sel.hasAttribute('data-dc-loc')?'dc-loc'
+        : sel.hasAttribute('data-ggc-name')?'ggc-name':'fna-name');
+      var hid=document.createElement('input');
+      hid.type='hidden'; hid.name=sel.name; hid.value=v;
+      td.innerHTML='';
+      td.appendChild(span);
+      td.appendChild(hid);
+    });
+  }
+  function unfreezeRow(row){
+    row.querySelectorAll('span.fmt-static[data-frozen]').forEach(function(span){
+      var td=span.parentNode;
+      var hid=td.querySelector('input[type=hidden]');
+      var kind=span.getAttribute('data-frozen');
+      var sel=document.createElement('select');
+      sel.className='fmt-in';
+      if(hid)sel.name=hid.name;
+      if(kind==='svc-name')sel.setAttribute('data-svc-name','');
+      else if(kind==='dc-loc')sel.setAttribute('data-dc-loc','');
+      else if(kind==='ggc-name')sel.setAttribute('data-ggc-name','');
+      else sel.setAttribute('data-fna-name','');
+      td.innerHTML='';
+      td.appendChild(sel);
+    });
+  }
+  form.addEventListener('input',function(e){
+    if(e.target.matches('input[name^="fmt_loc_name_"]'))syncSvcNames();
+    // Build 126: typing OTC, MRC/Unit or a manual Quantity re-works
+    // that section's MRC, totals, VAT and In Word lines. Typing a VAT
+    // percent re-works the VAT totals; typing a VAT total by hand only
+    // re-works the words, so the hand-typed value stands.
+    var sec=e.target.closest('[data-pay-sec]');
+    if(!sec)return;
+    if(e.target.matches('input[name^="pay_otc_"],input[name^="pay_mrc_unit_"],input[name^="pay_quantity_"],[data-pay-vat-pct-otc],[data-pay-vat-pct-mrc]'))recalcCommercial(sec);
+    if(e.target.matches('[data-pay-vat-otc-val],[data-pay-vat-mrc-val]'))recalcWords(sec);
+  });
+  form.addEventListener('change',function(e){
+    if(e.target.matches('[data-svc-type]'))syncSvc();
+    if(e.target.matches('[data-pay-vat-otc],[data-pay-vat-mrc]')){
+      var sec=e.target.closest('[data-pay-sec]');
+      if(sec)recalcCommercial(sec);
+    }
+    // Build 129: the payment rows follow the format as it is edited —
+    // there is no step change to rebuild them on here, so a change in
+    // a format field rebuilds them when the field is left.
+    if(e.target.closest('[data-svc]')&&e.target.matches('input[name^="fmt_"],select[name^="fmt_"],textarea[name^="fmt_"]'))buildPaymentRows();
+  });
+  syncSvc();
+  syncSvcNames();
+  buildPaymentRows();
+  // Build 126: the Commercial Details. The payment rows come from the
+  // Services — Internet, GGC, FNA and Data Connectivity (never
+  // Others) — one row per location, the Service cell merged over a
+  // service's locations, the Quantity from the Bandwidth column. A
+  // Data Connectivity row with two ends reads "A - B". MRC is
+  // Quantity x MRC/Unit, a whole number; the Total row sums OTC and
+  // MRC; the VAT lines and the In Word lines follow the totals. The
+  // words are the Bangladeshi numbering the Commercial Details uses
+  // (Thousand / Lac / Crore, "Taka Only") — not the Thousand /
+  // Million of the invoices and item requests.
+  function qtyNum(q){
+    var m=String(q||'').match(/[\d,]+(\.\d+)?/);
+    return m?parseFloat(m[0].replace(/,/g,'')):0;
+  }
+  function money(n){
+    return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,',');
+  }
+  function numVal(v){
+    var n=parseFloat(String(v||'').replace(/,/g,''));
+    return isNaN(n)?0:n;
+  }
+  var _ONES=['Zero','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+  var _TENS=['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+  function numWords(n){
+    n=Math.round(Math.abs(n))||0;
+    if(n===0)return 'Zero';
+    if(n<20)return _ONES[n];
+    if(n<100)return _TENS[Math.floor(n/10)]+(n%10?'-'+_ONES[n%10]:'');
+    if(n<1000)return _ONES[Math.floor(n/100)]+' Hundred'+(n%100?' '+numWords(n%100):'');
+    if(n<100000)return numWords(Math.floor(n/1000))+' Thousand'+(n%1000?' '+numWords(n%1000):'');
+    if(n<10000000)return numWords(Math.floor(n/100000))+' Lac'+(n%100000?' '+numWords(n%100000):'');
+    return numWords(Math.floor(n/10000000))+' Crore'+(n%10000000?' '+numWords(n%10000000):'');
+  }
+  function amountWords(n){return numWords(n)+' Taka Only';}
+  function fieldVals(sec, base){
+    var out=[];
+    sec.querySelectorAll('[name^="'+base+'"]').forEach(function(el){out.push(el.value.trim());});
+    return out;
+  }
+  function desiredPayRows(svc){
+    var rows=[];
+    var svcNames=fieldVals(svc,'fmt_svc_name_');
+    var svcBws=fieldVals(svc,'fmt_svc_bandwidth_');
+    for(var j=0;j<Math.max(svcNames.length,svcBws.length);j++){
+      var nm=svcNames[j]||'', bw=svcBws[j]||'';
+      if(nm&&bw)rows.push({service:'Internet', location:nm, quantity:bw});
+    }
+    [['GGC','fmt_ggc_name_','fmt_ggc_bandwidth_'],['FNA','fmt_fna_name_','fmt_fna_bandwidth_']].forEach(function(cfg){
+      var nms=fieldVals(svc,cfg[1]), bws=fieldVals(svc,cfg[2]);
+      for(var j=0;j<Math.max(nms.length,bws.length);j++){
+        var nm=nms[j]||'', bw=bws[j]||'';
+        if(nm&&bw)rows.push({service:cfg[0], location:nm, quantity:bw});
+      }
+    });
+    var dcA=fieldVals(svc,'fmt_dc_location_a_');
+    var dcB=fieldVals(svc,'fmt_dc_location_b_');
+    var dcBw=fieldVals(svc,'fmt_dc_bandwidth_');
+    for(var k=0;k<Math.max(dcA.length,dcB.length,dcBw.length);k++){
+      var a=dcA[k]||'', b=dcB[k]||'', bw2=dcBw[k]||'';
+      if(a&&bw2)rows.push({service:'Data Connectivity', location:b?(a+' - '+b):a, quantity:bw2});
+    }
+    return rows;
+  }
+  function payRowHtml(i, row, otc, mrcUnit, manual){
+    var tr=document.createElement('tr');
+    tr.setAttribute('data-pay-row','');
+    tr.setAttribute('data-manual', manual?'1':'0');
+    var del=document.createElement('td'); del.className='pay-del';
+    if(manual){
+      var btn=document.createElement('button');
+      btn.className='fmt-del'; btn.type='button'; btn.setAttribute('data-pay-del','');
+      btn.title='Delete this row'; btn.textContent='−';
+      del.appendChild(btn);
+    }
+    tr.appendChild(del);
+    var sl=document.createElement('td'); sl.setAttribute('data-sl',''); tr.appendChild(sl);
+    function cellInput(name, val){
+      var td=document.createElement('td');
+      var inp=document.createElement('input');
+      inp.className='fmt-in'; inp.type='text'; inp.maxLength=255; inp.name=name; inp.value=val||'';
+      td.appendChild(inp); return td;
+    }
+    function cellStatic(name, val){
+      var td=document.createElement('td');
+      var span=document.createElement('span'); span.className='fmt-static'; span.textContent=val||'';
+      var hid=document.createElement('input'); hid.type='hidden'; hid.name=name; hid.value=val||'';
+      td.appendChild(span); td.appendChild(hid); return td;
+    }
+    if(manual){
+      tr.appendChild(cellInput('pay_service_'+i, row.service));
+      tr.appendChild(cellInput('pay_location_'+i, row.location));
+      tr.appendChild(cellInput('pay_quantity_'+i, row.quantity));
+    }else{
+      tr.appendChild(cellStatic('pay_service_'+i, row.service));
+      tr.appendChild(cellStatic('pay_location_'+i, row.location));
+      tr.appendChild(cellStatic('pay_quantity_'+i, row.quantity));
+    }
+    tr.appendChild(cellInput('pay_otc_'+i, otc));
+    tr.appendChild(cellInput('pay_mrc_unit_'+i, mrcUnit));
+    var mrcTd=document.createElement('td'); mrcTd.className='pay-mrc';
+    var mrcSpan=document.createElement('span'); mrcSpan.className='fmt-static'; mrcSpan.setAttribute('data-mrc','');
+    var mrcHid=document.createElement('input'); mrcHid.type='hidden'; mrcHid.name='pay_mrc_'+i; mrcHid.setAttribute('data-mrc-hid','');
+    mrcTd.appendChild(mrcSpan); mrcTd.appendChild(mrcHid); tr.appendChild(mrcTd);
+    var manHid=document.createElement('input'); manHid.type='hidden'; manHid.name='pay_manual_'+i; manHid.value=manual?'1':'0';
+    tr.appendChild(manHid);
+    return tr;
+  }
+  function buildPaymentRows(){
+    var svcs=document.querySelectorAll('#serviceRows [data-svc]');
+    document.querySelectorAll('[data-pay-sec]').forEach(function(sec){
+      var i=parseInt(sec.getAttribute('data-pay-sec'),10);
+      var svc=svcs[i];
+      if(!svc)return;
+      var tbl=sec.querySelector('[data-pay-tbl]');
+      if(!tbl)return;
+      var tbody=tbl.querySelector('tbody');
+      var totalRow=tbody.querySelector('.pay-total');
+      // What the user already typed on the auto rows, keyed by
+      // service and location, and the manual rows as they stand.
+      var kept={};
+      tbody.querySelectorAll('tr[data-pay-row][data-manual="0"]').forEach(function(tr){
+        var s=tr.querySelector('[name^="pay_service_"]'), l=tr.querySelector('[name^="pay_location_"]');
+        var o=tr.querySelector('[name^="pay_otc_"]'), u=tr.querySelector('[name^="pay_mrc_unit_"]');
+        if(s&&l)kept[s.value+'\u0000'+l.value]={otc:o?o.value:'', mrcUnit:u?u.value:''};
+      });
+      var manuals=[];
+      tbody.querySelectorAll('tr[data-pay-row][data-manual="1"]').forEach(function(tr){
+        var g=function(n){var el=tr.querySelector('[name^="'+n+'"]'); return el?el.value:'';};
+        manuals.push({service:g('pay_service_'), location:g('pay_location_'), quantity:g('pay_quantity_'),
+                      otc:g('pay_otc_'), mrcUnit:g('pay_mrc_unit_')});
+      });
+      tbody.querySelectorAll('tr[data-pay-row]').forEach(function(tr){tr.remove();});
+      var rows=desiredPayRows(svc);
+      var frag=document.createDocumentFragment();
+      rows.forEach(function(r){
+        var k=kept[r.service+'\u0000'+r.location]||{otc:'', mrcUnit:''};
+        frag.appendChild(payRowHtml(i, r, k.otc, k.mrcUnit, false));
+      });
+      // Merge the Service cell over a service's consecutive locations.
+      var autoRows=frag.querySelectorAll('tr[data-pay-row]');
+      var runStart=0;
+      for(var idx=1; idx<=autoRows.length; idx++){
+        var same=idx<autoRows.length
+          && autoRows[idx].querySelector('[name^="pay_service_"]').value
+             === autoRows[runStart].querySelector('[name^="pay_service_"]').value;
+        if(!same){
+          var span=idx-runStart;
+          if(span>1){
+            var firstSvc=autoRows[runStart].querySelector('td:nth-child(3)');
+            if(firstSvc)firstSvc.setAttribute('rowspan', String(span));
+            for(var q=runStart+1;q<idx;q++){
+              var c=autoRows[q].querySelector('td:nth-child(3)');
+              if(c){
+                // Build 127: the merged cell's hidden Service input
+                // stays in the row (moved out before the cell goes),
+                // or the row would post with no Service and the save
+                // would refuse it.
+                var hid=c.querySelector('input[type="hidden"]');
+                if(hid)autoRows[q].appendChild(hid);
+                c.remove();
+              }
+            }
+          }
+          runStart=idx;
+        }
+      }
+      manuals.forEach(function(m){
+        frag.appendChild(payRowHtml(i, m, m.otc, m.mrcUnit, true));
+      });
+      tbody.insertBefore(frag, totalRow);
+      tbody.querySelectorAll('tr[data-pay-row]').forEach(function(tr, idx){
+        var s=tr.querySelector('[data-sl]'); if(s)s.textContent=idx+1;
+      });
+      recalcCommercial(sec);
+    });
+  }
+  function recalcCommercial(sec){
+    var totalOtc=0, totalMrc=0;
+    sec.querySelectorAll('tr[data-pay-row]').forEach(function(tr){
+      var q=tr.querySelector('[name^="pay_quantity_"]');
+      var u=tr.querySelector('[name^="pay_mrc_unit_"]');
+      var mrc=Math.round(qtyNum(q?q.value:'')*numVal(u?u.value:''));
+      var mrcSpan=tr.querySelector('[data-mrc]');
+      if(mrcSpan)mrcSpan.textContent=mrc?money(mrc):'';
+      // Build 127: the hidden MRC input is found by its own marker,
+      // not by the pay_mrc_ name prefix — that prefix also matches
+      // the MRC/Unit box, which sits earlier in the row, and the
+      // worked-out MRC was written into the box just typed in.
+      var mrcHid=tr.querySelector('[data-mrc-hid]');
+      if(mrcHid)mrcHid.value=mrc||'';
+      var o=tr.querySelector('[name^="pay_otc_"]');
+      totalOtc+=numVal(o?o.value:'');
+      totalMrc+=mrc;
+    });
+    var totO=sec.querySelector('[data-pay-total-otc]');
+    if(totO)totO.textContent=totalOtc?money(totalOtc):'';
+    var totM=sec.querySelector('[data-pay-total-mrc]');
+    if(totM)totM.textContent=totalMrc?money(totalMrc):'';
+    // Build 128: two VAT options, one for the OTC and one for the
+    // MRC — each has its own tickbox, percent and VAT-included total.
+    // Changing the table or a percent recomputes that side's total
+    // and overwrites a hand edit, as before.
+    var vatOtc=0, vatMrc=0;
+    var vatBoxO=sec.querySelector('[data-pay-vat-otc]');
+    var tickedO=vatBoxO&&vatBoxO.checked;
+    var pctO=numVal(sec.querySelector('[data-pay-vat-pct-otc]')?sec.querySelector('[data-pay-vat-pct-otc]').value:'');
+    sec.querySelectorAll('[data-pay-vat-lines-otc]').forEach(function(el){el.hidden=!tickedO;});
+    sec.querySelectorAll('[data-pay-vat-pct-label-otc]').forEach(function(el){
+      el.textContent=sec.querySelector('[data-pay-vat-pct-otc]')?sec.querySelector('[data-pay-vat-pct-otc]').value:'';
+    });
+    if(tickedO){
+      vatOtc=Math.round(totalOtc*(1+pctO/100));
+      var vo=sec.querySelector('[data-pay-vat-otc-val]');
+      if(vo)vo.value=vatOtc?money(vatOtc):'';
+    }
+    var vatBoxM=sec.querySelector('[data-pay-vat-mrc]');
+    var tickedM=vatBoxM&&vatBoxM.checked;
+    var pctM=numVal(sec.querySelector('[data-pay-vat-pct-mrc]')?sec.querySelector('[data-pay-vat-pct-mrc]').value:'');
+    sec.querySelectorAll('[data-pay-vat-lines-mrc]').forEach(function(el){el.hidden=!tickedM;});
+    sec.querySelectorAll('[data-pay-vat-pct-label-mrc]').forEach(function(el){
+      el.textContent=sec.querySelector('[data-pay-vat-pct-mrc]')?sec.querySelector('[data-pay-vat-pct-mrc]').value:'';
+    });
+    if(tickedM){
+      vatMrc=Math.round(totalMrc*(1+pctM/100));
+      var vm=sec.querySelector('[data-pay-vat-mrc-val]');
+      if(vm)vm.value=vatMrc?money(vatMrc):'';
+    }
+    var wO=sec.querySelector('[data-pay-words-otc]');
+    if(wO)wO.textContent=amountWords(tickedO?vatOtc:totalOtc);
+    var wM=sec.querySelector('[data-pay-words-mrc]');
+    if(wM)wM.textContent=amountWords(tickedM?vatMrc:totalMrc);
+  }
+  function recalcWords(sec){
+    var totalOtc=numVal(sec.querySelector('[data-pay-total-otc]')?sec.querySelector('[data-pay-total-otc]').textContent:'');
+    var totalMrc=numVal(sec.querySelector('[data-pay-total-mrc]')?sec.querySelector('[data-pay-total-mrc]').textContent:'');
+    var vatBoxO=sec.querySelector('[data-pay-vat-otc]');
+    var tickedO=vatBoxO&&vatBoxO.checked;
+    var vatOtc=numVal(sec.querySelector('[data-pay-vat-otc-val]')?sec.querySelector('[data-pay-vat-otc-val]').value:'');
+    var vatBoxM=sec.querySelector('[data-pay-vat-mrc]');
+    var tickedM=vatBoxM&&vatBoxM.checked;
+    var vatMrc=numVal(sec.querySelector('[data-pay-vat-mrc-val]')?sec.querySelector('[data-pay-vat-mrc-val]').value:'');
+    var wO=sec.querySelector('[data-pay-words-otc]');
+    if(wO)wO.textContent=amountWords(tickedO?vatOtc:totalOtc);
+    var wM=sec.querySelector('[data-pay-words-mrc]');
+    if(wM)wM.textContent=amountWords(tickedM?vatMrc:totalMrc);
+  }
+  // + Add on the format tables: clone the last row, clear it, and
+  // renumber the locations' SI and the service locations' SL column.
+  // Build 124: the (-) on the left of a row of the two tables deletes
+  // it, and renumbers what is left; the service-location names are
+  // re-synced after either change. Build 125: Data Connectivity and
+  // Others have the (-) too, and their names freeze on + Add.
+  function renumber(tbody){
+    tbody.querySelectorAll('tr').forEach(function(tr,idx){
+      var si=tr.querySelector('[data-si]'); if(si)si.textContent=idx+1;
+      var sl=tr.querySelector('[data-sl]'); if(sl)sl.textContent=idx+1;
+    });
+  }
+  form.addEventListener('click',function(e){
+    var payDel=e.target.closest('[data-pay-del]');
+    if(payDel){
+      // Build 126: only a manually added payment row carries a (-),
+      // and it deletes the row and renumbers what is left.
+      var ptr=payDel.closest('tr');
+      var psec=payDel.closest('[data-pay-sec]');
+      if(ptr){ptr.remove();}
+      if(psec){
+        psec.querySelectorAll('tr[data-pay-row]').forEach(function(tr, idx){
+          var s=tr.querySelector('[data-sl]'); if(s)s.textContent=idx+1;
+        });
+        recalcCommercial(psec);
+      }
+      return;
+    }
+    var payAdd=e.target.closest('[data-pay-add]');
+    if(payAdd){
+      // Build 126: + Add on the Payment breakdown appends a blank
+      // manual row at the bottom of that service's table.
+      var pi=parseInt(payAdd.getAttribute('data-pay-add'),10);
+      var psec2=payAdd.closest('[data-pay-sec]');
+      var ptbl=psec2&&psec2.querySelector('[data-pay-tbl]');
+      var pbody=ptbl&&ptbl.querySelector('tbody');
+      var ptotal=pbody&&pbody.querySelector('.pay-total');
+      if(pbody&&ptotal){
+        pbody.insertBefore(payRowHtml(pi, {service:'', location:'', quantity:''}, '', '', true), ptotal);
+        pbody.querySelectorAll('tr[data-pay-row]').forEach(function(tr, idx){
+          var s=tr.querySelector('[data-sl]'); if(s)s.textContent=idx+1;
+        });
+        recalcCommercial(psec2);
+      }
+      return;
+    }
+    var del=e.target.closest('[data-fmt-del]');
+    if(del){
+      var tr=del.closest('tr');
+      var tbody=tr&&tr.parentNode;
+      if(!tr||!tbody)return;
+      // The last row stays — it is cleared instead, so + Add always
+      // has a row to clone and the table never stands empty.
+      if(tbody.querySelectorAll('tr').length<=1){
+        // A frozen last row gets its dropdowns back when it is cleared,
+        // or the picked name would still show with an empty value.
+        unfreezeRow(tr);
+        tr.querySelectorAll('input,textarea,select').forEach(function(el){
+          if(el.type==='checkbox'||el.type==='radio')el.checked=false; else el.value='';
+        });
+        syncSvcNames();
+        return;
+      }
+      tr.remove();
+      renumber(tbody);
+      syncSvcNames();
+      return;
+    }
+    var add=e.target.closest('[data-fmt-add]');
+    if(add){
+      var sub=add.closest('.fmt-sub');
+      var tbl=sub&&sub.nextElementSibling;
+      if(!tbl||tbl.tagName!=='TABLE')return;
+      var tbody=tbl.querySelector('tbody');
+      var last=tbody.querySelector('tr:last-child');
+      // Build 125: the last row's picked dropdowns freeze before the
+      // clone is taken, so the new row starts blank and the picked
+      // names stay as static text.
+      freezeRow(last);
+      var row=last.cloneNode(true);
+      unfreezeRow(row);
+      row.querySelectorAll('input,textarea,select').forEach(function(el){
+        if(el.type==='checkbox'||el.type==='radio')el.checked=false; else el.value='';
+      });
+      tbody.appendChild(row);
+      renumber(tbody);
+      syncSvcNames();
+      return;
+    }
+  });
+})();
+</script>
   {{ contacts_script() }}
 </div>
 </div>
 <div class="stack rail">
   <div class="card"><h2>What happens next</h2>
-    <p class="hint">The Sales admin approves or rejects this SOF change. Once approved, the SOF goes to pending and Revenue Assurance may change the dates before forwarding it to Finance. A termination takes effect only then.</p></div>
+    <p class="hint">{% if portal_admin %}As portal admin, this change applies at once, and a termination takes effect at once.{% elif direct_save %}This client is still waiting for approval, so the change saves at once — nothing approved yet.{% else %}The Sales admin approves or rejects this change. Once approved, this SOF goes to pending and Revenue Assurance may change the dates before forwarding it to Finance. A termination takes effect only then.{% endif %}</p></div>
   {{ quick_card([('Back to the client', back, True)]) }}
 </div></div>
 {% endblock %}

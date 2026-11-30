@@ -244,6 +244,9 @@ details.dt .pop{position:absolute;right:0;top:36px;z-index:15;background:var(--p
 .fmt-wo{margin:8px 0 14px}
 .fmt-wo>label{font-weight:700;font-size:12px;display:block;margin-bottom:4px}
 .fmt-wo input[type=file]{font-size:12px}
+/* Build 129: one work order per row on the SOF Edit page — the
+   download, the upload date, and the Delete button, one under another. */
+.wo-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
 .pay-tbl{table-layout:fixed}
 .pay-tbl td.pay-del{text-align:center}
 .pay-mrc{font-weight:700}
