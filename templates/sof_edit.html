@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_design6.html" import quick_card with context %}
 {% from "_contacts_tables.html" import contacts_table, contacts_script with context %}
-{% from "_sof_format.html" import sof_body with context %}
+{% from "_sof_format.html" import sof_body, sof_number_script with context %}
 {% from "_commercial.html" import commercial_body with context %}
 {% block title %}Edit SOF {{ s['sof_number'] }} · {{ c['client_name'] }}{% endblock %}
 {% block content %}
@@ -9,7 +9,7 @@
 <div class="card">
   <h1>Edit SOF {{ s['sof_number'] }} · {{ c['client_name'] }}</h1>
   <p class="hint" style="margin-bottom:14px">{% if portal_admin %}The four parts below are the same fields as when this SOF was created, one under another. As portal admin, this change applies at once, and a termination takes effect at once.{% elif direct_save %}The four parts below are the same fields as when this SOF was created, one under another. This client is still waiting for approval, so every contact can change here, including the account manager, and the change saves at once — nothing approved yet.{% else %}The four parts below are the same fields as when this SOF was created, one under another. The Sales admin approves or rejects this change. Once approved, this SOF goes to pending and Revenue Assurance may change the dates before forwarding it to Finance. A termination takes effect only then.{% endif %} <span class="req">*</span> means required.</p>
-  <form method="post" enctype="multipart/form-data" id="clientForm">
+  <form method="post" enctype="multipart/form-data" id="clientForm" data-sof-id="{{ s['id'] }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <h2>Client Information</h2>
     <div class="fm">
@@ -30,18 +30,14 @@
     <h2 style="margin:18px 0 4px">Services</h2>
     <div id="serviceRows"><div class="svc" data-svc>
       <div class="fm">
-        <div class="fd"><label>Service Type <span class="req">*</span></label>
-          <select name="service_type" data-svc-type required>
-            <option value="">Pick a type…</option>
-            {% for t in service_types %}<option value="{{ t }}"{{ ' selected' if t == r.service_type }}>{{ t }}</option>{% endfor %}
-            {% if r.service_type and r.service_type not in service_types %}<option value="{{ r.service_type }}" selected>{{ r.service_type }}</option>{% endif %}
-          </select></div>
+        <div class="fd"><label>Service Type</label>
+          <div style="padding:8px 0">{{ r.service_type or '—' }}</div>
+          <input type="hidden" name="service_type" value="{{ r.service_type }}" data-svc-type></div>
       </div>
       <div data-svc-body{% if not r.service_type %} hidden{% endif %}>
         {{ sof_body(0, r, fmap, False, False, show_wo=False) }}
       </div>
       <div class="fm">
-        <div class="fd full"><label>SOF file{% if not portal_admin and not direct_save %} <span class="req">*</span>{% endif %}</label><input name="sof_file" type="file"{% if not portal_admin and not direct_save %} required{% endif %}>{% if f %}<div class="sub">Now: {{ f['original'] }} — the new file is kept alongside it, the old one stays downloadable.</div>{% endif %}</div>
         <div class="fd full"><label>Termination reason</label><textarea name="termination_reason" rows="2">{{ s['termination_reason'] or '' }}</textarea></div>
       </div>
       <div class="fmt-bar">WORK ORDER</div>
@@ -178,9 +174,12 @@
     // a format field rebuilds them when the field is left.
     if(e.target.closest('[data-svc]')&&e.target.matches('input[name^="fmt_"],select[name^="fmt_"],textarea[name^="fmt_"]'))buildPaymentRows();
   });
+  // Build 130: the first rebuild runs at the end of this script, not
+  // here — the word helpers (_ONES, _TENS) are assigned below, and a
+  // rebuild before that throws inside numWords, so the In Word totals
+  // never updated at all, on load or on any later change.
   syncSvc();
   syncSvcNames();
-  buildPaymentRows();
   // Build 126: the Commercial Details. The payment rows come from the
   // Services — Internet, GGC, FNA and Data Connectivity (never
   // Others) — one row per location, the Service cell merged over a
@@ -488,11 +487,16 @@
           if(el.type==='checkbox'||el.type==='radio')el.checked=false; else el.value='';
         });
         syncSvcNames();
+        // Build 130: clearing the row drops its payment row too, so the
+        // totals and the In Word lines follow at once.
+        buildPaymentRows();
         return;
       }
       tr.remove();
       renumber(tbody);
       syncSvcNames();
+      // Build 130: deleting a format row drops its payment row too.
+      buildPaymentRows();
       return;
     }
     var add=e.target.closest('[data-fmt-add]');
@@ -514,12 +518,20 @@
       tbody.appendChild(row);
       renumber(tbody);
       syncSvcNames();
+      // Build 130: a new format row is blank, so it adds no payment row
+      // yet — but the rebuild keeps the table, the totals and the In
+      // Word lines in step with the format as it is edited.
+      buildPaymentRows();
       return;
     }
   });
+  // Build 130: the first rebuild — after every helper above is
+  // assigned, so the In Word totals are worked out on load too.
+  buildPaymentRows();
 })();
 </script>
   {{ contacts_script() }}
+  {{ sof_number_script() }}
 </div>
 </div>
 <div class="stack rail">

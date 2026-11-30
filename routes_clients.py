@@ -1077,7 +1077,7 @@ CONTACT_HRC_DEPTS_LOWER = {k: tuple(n.strip().casefold() for n in v)
 # the five services the portal sells. Only Internet has its SOF format
 # developed so far; the other four show the contacts and the SOF row,
 # and their formats come later.
-SERVICE_TYPES = ("Internet/Data", "IPTSP", "Mail", "Domain Hosting")
+SERVICE_TYPES = ("Internet/Data", "IPTSP", "Mail", "Domain Hosting", "VAS")
 # Build 124: Internet and Data merged into one option. A SOF whose type
 # is "Internet/Data" — or the legacy "Internet" a build 123 SOF carries
 # — has the SERVICE DETAILS format; the other types have none yet.
@@ -2223,16 +2223,22 @@ def _read_form(db, existing, am_mode=False, contacts_locked=False,
             continue
         # Build 123: an Internet/Data SOF carries its SERVICE DETAILS
         # format — a legacy "Internet" SOF too; the other types have no
-        # format yet.
+        # format yet. When no format section was posted for an existing
+        # SOF (a re-save that only touches other fields), the stored
+        # format stands — the same way the contacts stand when no
+        # contact table is posted.
         if row["service_type"] in FORMAT_TYPES:
-            row["format"] = _read_sof_format(f, i, errors)
-            # Build 126: the Technical Details, Last Mile and Offnet
-            # Support answers are off the form, so an existing SOF's
-            # stored answers travel in the format dict — a re-save
-            # that rebuilds the SOF writes them back instead of
-            # wiping them.
-            if sid:
-                row["format"].update(_format_legacy(db, sid))
+            if sid and not any(k.startswith("fmt_") and k.endswith(f"_{i}") for k in f.keys()):
+                row["format"] = _format_from_db(db, sid)
+            else:
+                row["format"] = _read_sof_format(f, i, errors)
+                # Build 126: the Technical Details, Last Mile and Offnet
+                # Support answers are off the form, so an existing SOF's
+                # stored answers travel in the format dict — a re-save
+                # that rebuilds the SOF writes them back instead of
+                # wiping them.
+                if sid:
+                    row["format"].update(_format_legacy(db, sid))
         # Build 126: every SOF carries its Commercial Details — the
         # Payment breakdown and the VAT lines on page 3.
         row["commercial"] = _read_commercial(f, i, errors)
@@ -2415,7 +2421,8 @@ def _contacts_form_data(db):
 
 
 def _show_form(db, form, cid=None, c=None, errors=None, am_mode=False, page1_locked=False,
-               services_blank=False):
+               services_blank=False, used_service_types=None, contacts_locked=None,
+               contacts_fresh=True):
     # Build 128: each existing SOF carries its approver for the
     # signature block on the Commercial Details page — a new SOF has
     # none (no approval yet), so the block stays blank.
@@ -2438,6 +2445,9 @@ def _show_form(db, form, cid=None, c=None, errors=None, am_mode=False, page1_loc
                            blank_service=_blank_form()["services"][0],
                            fields=fields, fmap=fmap, am_mode=am_mode, page1_locked=page1_locked,
                            services_blank=services_blank,
+                           used_service_types=used_service_types or [],
+                           contacts_locked=page1_locked if contacts_locked is None else contacts_locked,
+                           contacts_fresh=contacts_fresh,
                            back=url_for("ddb.index", tab="clients"))
 
 
@@ -2451,6 +2461,28 @@ def _send_for_approval_notice(db, cid, name, resubmitted, am_id=None):
         ids.add(am_id)
     notify(db, ids, f"{g.user['full_name']} {verb} '{name}' for approval.",
            _link(cid), skip=g.user["id"])
+
+
+@bp.route("/sof-number-check")
+@login_required
+def sof_number_check():
+    """Build 130: live duplicate check for the SOF number box (New
+    client, Add services, Edit SOF). Mirrors the save-time rule: the
+    number must not repeat on any SOF, case-insensitive; on edit the
+    SOF itself is excluded (?exclude=<sid>). A warning only — the
+    save-time refusal stays as the backstop."""
+    num = (request.args.get("number") or "").strip()
+    if not num:
+        return {"used": False}
+    exclude = request.args.get("exclude", type=int)
+    db = get_db()
+    if exclude:
+        clash = db.execute("SELECT id FROM client_services WHERE LOWER(sof_number)=? AND id<>?",
+                           (num.lower(), exclude)).fetchone()
+    else:
+        clash = db.execute("SELECT id FROM client_services WHERE LOWER(sof_number)=?",
+                           (num.lower(),)).fetchone()
+    return {"used": bool(clash)}
 
 
 @bp.route("/new", methods=["GET", "POST"])
@@ -2530,8 +2562,21 @@ def _edit_services(db, c, roles):
         if not portal_admin:
             _f["services"] = [_blank_form()["services"][0]]
         return _show_form(db, _f, cid=cid, c=c, am_mode=True, page1_locked=not portal_admin,
-                          services_blank=not portal_admin)
+                          services_blank=not portal_admin,
+                          used_service_types=[r["service"] for r in
+                                              db.execute("SELECT service FROM client_services "
+                                                         "WHERE client_id=?", (cid,)).fetchall()])
     existing = {r["id"]: r for r in db.execute("SELECT * FROM client_services WHERE client_id=?", (cid,)).fetchall()}
+    # Build 130: on Add services the contacts belong to the service being
+    # added — a service type the client does not already have opens with
+    # empty, editable contacts, so the account manager's typed contacts
+    # are read from the form; the already-used type keeps the client's
+    # contacts, read-only as before. The portal admin's contacts are
+    # always read from the form, as before.
+    _used_types = {r["service"] for r in existing.values()}
+    _posted_types = request.form.getlist("service_type")
+    _new_type = _posted_types[0] if _posted_types else ""
+    _contacts_locked = False if portal_admin else (_new_type in _used_types or not _new_type)
     # Build 121: after approval the contacts cannot be changed here —
     # the account manager changes them from a SOF edit — so for him the
     # tables are read-only and the rows stand as they are. The portal
@@ -2539,11 +2584,13 @@ def _edit_services(db, c, roles):
     _locked_contacts = _contacts_from_db(db, cid) if not portal_admin else None
     form, errors, contacts, services, saved_new, delete_old = _read_form(
         db, existing, am_mode=True,
-        contacts_locked=not portal_admin, locked_contacts=_locked_contacts)
+        contacts_locked=_contacts_locked, locked_contacts=_locked_contacts)
     if errors:
         _remove_files(saved_new)
         return _show_form(db, form, cid=cid, c=c, errors=errors, am_mode=True, page1_locked=not portal_admin,
-                          services_blank=not portal_admin)
+                          services_blank=not portal_admin,
+                          used_service_types=sorted(_used_types),
+                          contacts_locked=_contacts_locked, contacts_fresh=False)
     try:
         if portal_admin:
             # The portal admin is the authority: page 1 applies at once.
@@ -2801,7 +2848,7 @@ def edit(cid):
                   form["am_full_name"] or None, form["am_designation"] or None,
                   form["am_phone"] or None, form["am_email"] or None]
         if was_rejected:
-            sets.append("status='pending', reject_reason=NULL, decided_by=NULL, decided_at=NULL, "
+            sets.append("status='pending', reject_reason=NULL, decided_by=NULL, approved_by=NULL, decided_at=NULL, "
                         "updated_at=datetime('now','localtime')")
         else:
             # The client stays waiting for approval; nothing is decided yet.
@@ -2843,9 +2890,9 @@ def approve(cid):
     db, c, roles = _load(cid)
     if not _perms(db, g.user, roles, c)["approve"]:
         abort(403)
-    done = db.execute("UPDATE client_onboardings SET status='approved', decided_by=?, "
+    done = db.execute("UPDATE client_onboardings SET status='approved', decided_by=?, approved_by=?, "
                       "decided_at=datetime('now','localtime'), updated_at=datetime('now','localtime') "
-                      "WHERE id=? AND status='pending'", (g.user["id"], cid)).rowcount
+                      "WHERE id=? AND status='pending'", (g.user["id"], g.user["id"], cid)).rowcount
     if done:
         _history(db, cid, g.user, "approved")
         log(db, "client_approve", f"{client_no(c)} {c['client_name']}")
@@ -3221,10 +3268,10 @@ def sof_edit(cid, sid):
     account manager saves, the SOF goes to pending and the Sales
     admin is told the SOF number and what changed. The SOF itself
     keeps its old values until the change has run the whole flow.
-    The portal admin's change applies at once. Build 112: every
-    edit carries a new SOF file — the account manager must upload
-    one, even for a date-only change; the old file stays
-    downloadable, it is not replaced. Build 113: the activation
+    The portal admin's change applies at once. Build 130: an edited
+    SOF keeps the SOF file it already has — there is no SOF file upload
+    on this page any more (build 112's "every edit carries a new SOF
+    file" is gone). Build 113: the activation
     date is editable here too — it lands when the Sales admin
     approves, and Revenue Assurance may change it again before
     forwarding the change to Finance. Build 121: the contacts
@@ -3256,8 +3303,10 @@ def sof_edit(cid, sid):
     if request.method == "GET":
         _departments, _contact_depts, _users_info = _contacts_form_data(db)
         _cur = _contacts_from_db(db, cid)
-        _contacts = {side: [r for r in _cur[side] if direct_save or r["ctype"] != "account_manager"]
-                     for side, _l in CONTACT_SIDES}
+        # Build 130: the account manager rows are shown too — the macro
+        # renders them read-only when they cannot change (a finished
+        # client), so they no longer vanish from the page.
+        _contacts = {side: list(_cur[side]) for side, _l in CONTACT_SIDES}
         _r = dict(row)
         _r["format"] = _format_from_db(db, sid)
         _r["commercial"] = _commercial_from_db(db, sid)
@@ -3275,14 +3324,17 @@ def sof_edit(cid, sid):
                                fmap=_fmap, service_types=SERVICE_TYPES,
                                work_orders=_work_order_uploads(db, sid))
     f = request.form
-    # The SOF's own fields — the Service Type dropdown IS the service
-    # now (build 123), and the Dates block posts the Billing Mode and
-    # the three dates. The service end date IS the termination date
-    # column. The service description and details are no longer
-    # collected on the form — the stored values stand.
+    # The SOF's own fields — the Service Type is fixed when the SOF is
+    # created (build 130: no dropdown on this page, the type shows as
+    # plain text), so the stored type stands whatever the form posts —
+    # the hidden input only carries it back for the page script. The
+    # Dates block posts the Billing Mode and the three dates. The
+    # service end date IS the termination date column. The service
+    # description and details are no longer collected on the form —
+    # the stored values stand.
     new = {"sof_number": _clean(f.get("sof_number"), 255),
-           "service": _clean(f.get("service_type"), 255),
-           "service_type": _clean(f.get("service_type"), 255),
+           "service": row.get("service") or "",
+           "service_type": row.get("service_type") or row.get("service") or "",
            "service_description": row.get("service_description") or "",
            "details": row.get("details") or "",
            "billing_type": _clean(f.get("sof_billing_type"), 16),
@@ -3349,14 +3401,20 @@ def sof_edit(cid, sid):
             errors.append(_err)
     # The services format and the Commercial Details — the same
     # controls as the create form's Services and Commercial Details
-    # pages, read by the same helpers.
+    # pages, read by the same helpers. When no format section was
+    # posted at all (an edit that only touches the SOF itself — the
+    # dates, say), the stored format stands, the same way the
+    # contacts stand when no contact table is posted.
     if new["service_type"] in FORMAT_TYPES:
-        _fmt = _read_sof_format(f, 0, errors)
-        _fmt.update(_format_legacy(db, sid))
-        new["format"] = _fmt
+        if any(k.startswith("fmt_") and k.endswith("_0") for k in f.keys()):
+            _fmt = _read_sof_format(f, 0, errors)
+            _fmt.update(_format_legacy(db, sid))
+            new["format"] = _fmt
+        else:
+            new["format"] = _format_from_db(db, sid)
     elif new["service_type"] != row.get("service") and new["service_type"] in SERVICE_TYPES:
         # The type moved to a real service with no format (IPTSP,
-        # Mail, Domain Hosting) — the format goes.
+        # Mail, Domain Hosting, VAS) — the format goes.
         new["format"] = _blank_format()
     else:
         # The type is unchanged, or it is a legacy spelling of the
@@ -3392,23 +3450,13 @@ def sof_edit(cid, sid):
         _client["am_phone"] = c.get("am_phone") or ""
         _client["am_email"] = c.get("am_email") or ""
     new["client"] = _client
-    # The SOF file — required for the account manager on a finished
-    # client (build 112: every edit carries a new SOF file). Before
-    # approval the SOF may have no file yet, so it is optional there,
-    # and the portal admin may leave it off.
-    upload = request.files.get("sof_file")
-    has_upload = bool(upload and upload.filename)
+    # Build 130: there is no SOF file upload on the Edit page any more
+    # (build 112's "every edit carries a new SOF file" is gone) — an
+    # edited SOF keeps the file it already has. The work order upload,
+    # below the Services part, is separate and stays.
+    has_upload = False
     file_json = None
     file_name = ""
-    if has_upload:
-        _dept = db.execute("SELECT * FROM departments WHERE id=?", (c["department_id"],)).fetchone()
-        file_json, _err = routes_deptdb._save_ddb_file(upload, _dept)
-        if _err:
-            errors.append(_err)
-        else:
-            file_name = (_file_info(file_json) or {}).get("original", "")
-    elif not portal_admin and not direct_save:
-        errors.append("Upload the SOF file for this change.")
     # The helpers say "Page 2" and "Page 3" — this page has no steps,
     # so the errors name the part instead.
     errors = [e.replace("Page 2: ", "Services: ", 1).replace("Page 3: ", "Commercial Details: ", 1)
@@ -4054,7 +4102,11 @@ def _sof_approver(db, c, sof_id):
     Sales admin who approved the staged edit) over the client approval
     (the Sales admin who approved the client, which approves its
     SOFs). Before any approval there is no approver and the block
-    stays blank. Returns {full_name, designation, department,
+    stays blank. Build 130: the client fallback reads approved_by, not
+    decided_by — decided_by is overwritten at every flow step (Revenue
+    Assurance forwarding replaces the Sales admin with himself), while
+    approved_by is set only at approval and never touched after that.
+    Returns {full_name, designation, department,
     signature_path, signature_data_uri} or None. The data URI is for
     the form (HTML); the PDF draws the file path."""
     uid = None
@@ -4062,8 +4114,8 @@ def _sof_approver(db, c, sof_id):
                       "ORDER BY decided_at DESC, id DESC LIMIT 1", (sof_id,)).fetchone()
     if edit and edit["decided_by"]:
         uid = edit["decided_by"]
-    elif c and c.get("decided_by") and c.get("status") not in ("pending", "rejected"):
-        uid = c["decided_by"]
+    elif c and c.get("approved_by") and c.get("status") not in ("pending", "rejected"):
+        uid = c["approved_by"]
     if not uid:
         return None
     u = db.execute("SELECT u.full_name, u.designation, u.signature_path, d.name AS dept_name FROM users u "

@@ -851,6 +851,7 @@ CREATE TABLE IF NOT EXISTS client_onboardings (
                        CHECK (status IN ('pending','rejected','approved','forwarded','san_uploaded','completed')),
     reject_reason      TEXT,
     decided_by         INT,
+    approved_by        INT,
     decided_at         DATETIME,
     san_file           TEXT,
     san_by             INT,
@@ -866,6 +867,7 @@ CREATE TABLE IF NOT EXISTS client_onboardings (
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL,
     FOREIGN KEY (account_manager_id) REFERENCES users(id) ON DELETE SET NULL,
     FOREIGN KEY (decided_by) REFERENCES users(id) ON DELETE SET NULL,
+    FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE SET NULL,
     FOREIGN KEY (san_by) REFERENCES users(id) ON DELETE SET NULL,
     FOREIGN KEY (activation_by) REFERENCES users(id) ON DELETE SET NULL,
     FOREIGN KEY (deleted_by) REFERENCES users(id) ON DELETE SET NULL,
@@ -1543,6 +1545,35 @@ def _upgrade_commercial_vat_128(conn):
         _drop_column(conn, "client_sof_commercial", "vat_percent")
 
 
+def _upgrade_approved_by_130(conn):
+    """Build 130: the SOF signature must stay with the Sales admin who
+    approved the client. decided_by is overwritten at every flow step
+    (Revenue Assurance forwarding replaces him), so the approver is now
+    recorded separately in approved_by — set only when the Sales admin
+    approves, cleared when the client goes back to pending. Backfilled
+    from client_history: the latest "approved" row per client is the
+    current approval (a re-approval writes a new row after a rejection).
+    Pending and rejected clients keep NULL — they have no current
+    approval, and the signature block is blank for them anyway."""
+    if not _table_exists(conn, "client_onboardings"):
+        return
+    _ensure_column(conn, "client_onboardings", "approved_by", "INT")
+    fk = conn.execute(
+        "SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'client_onboardings' "
+        "AND COLUMN_NAME = 'approved_by' AND REFERENCED_TABLE_NAME = 'users'").fetchone()
+    if not fk:
+        conn.execute("ALTER TABLE client_onboardings ADD FOREIGN KEY (approved_by) "
+                     "REFERENCES users(id) ON DELETE SET NULL")
+    conn.execute(
+        "UPDATE client_onboardings c SET approved_by = ("
+        "SELECT h.user_id FROM client_history h "
+        "WHERE h.client_id = c.id AND h.action = 'approved' "
+        "ORDER BY h.id DESC LIMIT 1) "
+        "WHERE approved_by IS NULL AND c.status NOT IN ('pending', 'rejected') AND EXISTS ("
+        "SELECT 1 FROM client_history h2 WHERE h2.client_id = c.id AND h2.action = 'approved')")
+
+
 def _upgrade_sof_dates(conn):
     """Build 93 moves the activation date from the client to each SOF.
     A client that already has a client-level date keeps it on every SOF
@@ -1931,6 +1962,7 @@ def init_db():
         _ensure_column(conn, "client_services", "san_by", "INT")
         _ensure_column(conn, "client_services", "san_at", "DATETIME")
         _upgrade_commercial_vat_128(conn)
+        _upgrade_approved_by_130(conn)
         _seed_client_form_fields(conn)
         _upgrade_sof_type_fields(conn)
         _upgrade_sof_status(conn)

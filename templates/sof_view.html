@@ -3,8 +3,8 @@
 {% block head %}<style>
 .kv{display:flex;padding:8px 0;border-top:1px solid var(--line)}.kv:first-child{border-top:0}
 .kv b{flex:0 0 200px;color:var(--soft);font-weight:500}
-table.f{border-collapse:collapse;width:100%;margin:6px 0}
-table.f td, table.f th{border:1px solid var(--line);padding:6px 8px;text-align:left}
+table.f{border-collapse:collapse;width:100%;margin:6px 0;table-layout:fixed}
+table.f td, table.f th{border:1px solid var(--line);padding:6px 8px;text-align:left;overflow-wrap:break-word}
 table.f th{background:var(--chip)}
 table.f td.num{text-align:right}
 .cmt{margin:4px 0 14px 0}
@@ -41,7 +41,7 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
   {% for side, side_label in [('client', 'Client contacts'), ('hrc', 'HRC Technologies Ltd contacts')] %}
   <h3 style="margin:16px 0 4px">{{ side_label }}</h3>
   {% set rows = contacts | selectattr('side', 'equalto', side) | selectattr('ctype') | list %}
-  {% if rows %}<table class="f"><thead><tr><th>Type of Contact</th><th>Name</th><th>Department</th><th>Designation</th><th>Phone</th><th>Email</th></tr></thead><tbody>
+  {% if rows %}<table class="f"><colgroup><col style="width:18%"><col style="width:16%"><col style="width:18%"><col style="width:16%"><col style="width:14%"><col style="width:18%"></colgroup><thead><tr><th>Type of Contact</th><th>Name</th><th>Department</th><th>Designation</th><th>Phone</th><th>Email</th></tr></thead><tbody>
     {% for r in rows %}<tr><td>{{ r['kind_label'] }}</td><td>{{ r['name'] }}</td><td>{{ r['department_name'] or '—' }}</td><td>{{ r['designation'] or '—' }}</td><td>{{ r['phone'] or '—' }}</td><td>{{ r['email'] or '—' }}</td></tr>{% endfor %}
   </tbody></table>
   {% else %}<p class="hint">No contacts.</p>{% endif %}
@@ -60,40 +60,40 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
   <div class="kv"><b>Commercial impact date</b><span>{{ (s['commercial_impact_date']|string)[:10] if s['commercial_impact_date'] else '—' }}</span></div>
   {% if s['termination_reason'] %}<div class="kv"><b>Termination reason</b><span style="white-space:pre-wrap">{{ s['termination_reason'] }}</span></div>{% endif %}
   <div class="kv"><b>Status</b><span><span class="s {{ 'g' if s['status'] == 'activated' else 'r' if s['status'] == 'terminated' else 'a' }}">{{ sof_status_label[s['status']] }}</span></span></div>
-  <div class="kv"><b>SOF file{{ 's' if sof_files|length > 1 }}</b><span>{% if sof_files %}{% for up in sof_files %}<a class="b sm" href="{{ url_for('clients.sof_download', cid=c['id'], sid=s['id'], up=up['id']) }}">Download {{ up['file']['original'] }}</a>{% if up['edit_id'] %} <small style="color:var(--soft)">for the edited SOF</small>{% endif %}{% if up['by'] or up['at'] %} <span class="hint">Uploaded by {{ up['by'] or '—' }}{% if up['at'] %} · {{ up['at']|showdttz }}{% endif %}</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}—{% endif %}</span></div>
+  <div class="kv"><b>SOF file{{ 's' if sof_files|length > 1 }}</b><span>{% if sof_files %}{% for up in sof_files %}<a class="b sm" href="{{ url_for('clients.sof_download', cid=c['id'], sid=s['id'], up=up['id']) }}">Download {{ up['file']['original'] }}</a>{% if up['edit_id'] and up['at'] %} <small style="color:var(--soft)">edited on {{ (up['at']|string)[:10] }}</small>{% endif %}{% if up['by'] or up['at'] %} <span class="hint">Uploaded by {{ up['by'] or '—' }}{% if up['at'] %} · {{ up['at']|showdttz }}{% endif %}</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}—{% endif %}</span></div>
 
   {% if fmt.locations %}<h3 style="margin:16px 0 4px">List of Locations to be Connected</h3>
-  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Address</th><th>Coordinates</th></tr></thead><tbody>
+  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Address</th><th>Coordinates</th></tr></thead><tbody>
     {% for loc in fmt.locations %}<tr><td>{{ loop.index }}</td><td>{{ loc.name }}</td><td>{{ loc.address }}</td><td>{{ loc.coordinates }}</td></tr>{% endfor %}
   </tbody></table>
   {% if fmt.comments.locations %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.locations }}</p>{% endif %}{% endif %}
 
   {% if fmt.service_locations %}<h3 style="margin:16px 0 4px">Internet</h3>
-  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
     {% for r in fmt.service_locations %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
   </tbody></table>
   {% if fmt.comments.service_locations %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.service_locations }}</p>{% endif %}{% endif %}
 
   {% if fmt.ggc %}<h3 style="margin:16px 0 4px">GGC</h3>
-  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
     {% for r in fmt.ggc %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
   </tbody></table>
   {% if fmt.comments.ggc %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.ggc }}</p>{% endif %}{% endif %}
 
   {% if fmt.fna %}<h3 style="margin:16px 0 4px">FNA</h3>
-  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
     {% for r in fmt.fna %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
   </tbody></table>
   {% if fmt.comments.fna %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.fna }}</p>{% endif %}{% endif %}
 
   {% if fmt.data_connectivity %}<h3 style="margin:16px 0 4px">Data Connectivity</h3>
-  <table class="f"><thead><tr><th>SL</th><th>Location A</th><th>Location B</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
+  <table class="f"><colgroup><col style="width:6%"><col style="width:17%"><col style="width:17%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location A</th><th>Location B</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
     {% for r in fmt.data_connectivity %}<tr><td>{{ loop.index }}</td><td>{{ r.location_a }}</td><td>{{ r.location_b }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
   </tbody></table>
   {% if fmt.comments.data_connectivity %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.data_connectivity }}</p>{% endif %}{% endif %}
 
   {% if fmt.others %}<h3 style="margin:16px 0 4px">Others</h3>
-  <table class="f"><thead><tr><th>SL</th><th>Location Name</th><th>Service</th><th>Details</th><th>Remarks</th></tr></thead><tbody>
+  <table class="f"><colgroup><col style="width:6%"><col style="width:17%"><col style="width:17%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Service</th><th>Details</th><th>Remarks</th></tr></thead><tbody>
     {% for r in fmt.others %}<tr><td>{{ loop.index }}</td><td>{{ r.location_name }}</td><td>{{ r.service }}</td><td>{{ r.service_details }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
   </tbody></table>
   {% if fmt.comments.others %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.others }}</p>{% endif %}{% endif %}
@@ -109,7 +109,7 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
 <div class="card"><h2>Commercial Details</h2>
   {% if commercial.payments %}
   <h3 style="margin:4px 0">Payment Breakdown</h3>
-  <table class="f"><thead><tr><th>SL</th><th>Service</th><th>Location name</th><th>Quantity</th><th class="num">OTC(BDT)</th><th class="num">MRC/UNIT(BDT)</th><th class="num">MRC(BDT)</th></tr></thead><tbody>
+  <table class="f"><colgroup><col style="width:6%"><col style="width:19%"><col style="width:29%"><col style="width:14%"><col style="width:11%"><col style="width:11%"><col style="width:10%"></colgroup><thead><tr><th>SL</th><th>Service</th><th>Location name</th><th>Quantity</th><th class="num">OTC(BDT)</th><th class="num">MRC/UNIT(BDT)</th><th class="num">MRC(BDT)</th></tr></thead><tbody>
     {% for p in commercial.payments %}<tr><td>{{ loop.index }}</td><td>{{ p.service }}</td><td>{{ p.location_name }}</td><td>{{ p.quantity }}</td><td class="num">{{ p.otc }}</td><td class="num">{{ p.mrc_unit }}</td><td class="num">{{ p.mrc }}</td></tr>{% endfor %}
     <tr><td colspan="4"><b>Total</b></td><td class="num"><b>{{ commercial.total_otc }}</b></td><td></td><td class="num"><b>{{ commercial.total_mrc }}</b></td></tr>
   </tbody></table>
@@ -147,7 +147,7 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
 <div class="card"><h2>SAN report{{ 's' if san_uploads|length > 1 }}</h2>
   {% if san_uploads %}
     {% for u in san_uploads %}<p style="margin:0 0 4px"><a class="b sm" href="{{ url_for('clients.sof_san_download', cid=c['id'], sid=s['id'], up=u['id']) }}">Download {{ u['file']['original'] }}</a></p>
-    <p class="hint">Uploaded by {{ u['by'] or '—' }} · {{ u['at']|showdttz }}{% if u['edit_id'] %} · for the edited SOF{% endif %}</p>{% endfor %}
+    <p class="hint">Uploaded by {{ u['by'] or '—' }} · {{ u['at']|showdttz }}{% if u['edit_id'] and u['at'] %} · edited on {{ (u['at']|string)[:10] }}{% endif %}</p>{% endfor %}
     {% if san_perm['remove'] %}<form method="post" action="{{ url_for('clients.sof_san_remove', cid=c['id'], sid=s['id']) }}" onsubmit="return confirm('Remove the SAN report for SOF {{ s['sof_number'] }} so a new one can be uploaded?');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="b sm dg" type="submit">Remove (portal admin)</button></form>{% endif %}
   {% elif san_perm['upload'] %}
     <p class="hint">No SAN report for this SOF yet. Transmission, Core or Technical support uploads it here.</p>

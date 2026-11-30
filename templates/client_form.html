@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_design6.html" import quick_card with context %}
 {% from "_contacts_tables.html" import contacts_table, contacts_script with context %}
-{% from "_sof_format.html" import sof_body with context %}
+{% from "_sof_format.html" import sof_body, sof_number_script with context %}
 {% from "_commercial.html" import commercial_body with context %}
 {% block title %}{{ 'Change client' if cid else 'New client' }}{% endblock %}
 {% block head %}<style>
@@ -71,12 +71,12 @@
               </select></div>
           </div>
           {% if loop.first %}
-          <div id="contactsWrap"{% if not form.services|selectattr('service_type')|list %} hidden{% endif %}>
+          <div id="contactsWrap"{% if not form.services|selectattr('service_type')|list %} hidden{% endif %}{% if services_blank %} data-used-types='{{ used_service_types|tojson }}' data-contacts-fresh="{{ 1 if contacts_fresh else 0 }}"{% endif %}>
             <h3 style="margin:18px 0 4px">Contacts</h3>
-            {% if page1_locked %}<p class="hint">The contacts can't be changed here after approval — change them from a SOF's Edit page.</p>
+            {% if contacts_locked %}<p class="hint">The contacts can't be changed here after approval — change them from a SOF's Edit page.</p>
             {% else %}<p class="hint">One table for the client's contacts, one for HRC's. Each row is one person: pick the Type, fill the row, press Save — a new row appears below it. A Type can be used once in each table; Account manager, Technical contact and Billing contact must all be filled in both tables, Others is optional. On the HRC side, the Department list follows the Type and the Name list follows the Department — picking a user fills their designation, phone and email from the portal account, and you can still change them; a change here never touches the person's own profile. The HRC account manager is the client's account manager in the portal.</p>{% endif %}
-            {{ contacts_table('client', form.contacts['client'], form.contact_partial['client'], page1_locked, True) }}
-            {{ contacts_table('hrc', form.contacts['hrc'], form.contact_partial['hrc'], page1_locked, True) }}
+            {{ contacts_table('client', form.contacts['client'], form.contact_partial['client'], contacts_locked, True) }}
+            {{ contacts_table('hrc', form.contacts['hrc'], form.contact_partial['hrc'], contacts_locked, True) }}
           </div>
           {% endif %}
           <div data-svc-body{% if not r.service_type %} hidden{% endif %}>
@@ -163,6 +163,45 @@
     });
     var cw=document.getElementById('contactsWrap');
     if(cw)cw.hidden=!anyType;
+    syncContactsMode();
+  }
+  // Build 130: on Add services (a blank form for one new SOF) the
+  // contacts belong to the service being added. Picking a service the
+  // client already has shows the client's contacts as today, read-only;
+  // picking any other type opens empty, editable contacts for the new
+  // service. The stored rows are stashed so switching back to the
+  // used type brings them back; contacts typed for the new service are
+  // kept only while that type stays picked. On a form re-rendered
+  // after a failed save the tables already hold what was typed, so
+  // they are left alone (data-contacts-fresh="0"). The blank row is
+  // cloned from the table's template, the same row the Save flow adds.
+  function syncContactsMode(){
+    var wrap=document.getElementById('contactsWrap');
+    if(!wrap||!wrap.hasAttribute('data-used-types'))return;
+    if(wrap.getAttribute('data-contacts-fresh')!=='1')return;
+    var used=[]; try{ used=JSON.parse(wrap.getAttribute('data-used-types')||'[]'); }catch(e){ used=[]; }
+    var sec=document.querySelector('#serviceRows [data-svc]');
+    var sel=sec&&sec.querySelector('[data-svc-type]');
+    var type=sel?sel.value:'';
+    if(!type)return;
+    if(used.indexOf(type)!==-1){
+      if(!wrap._ctStash)return;
+      wrap.querySelectorAll('table.ctbl').forEach(function(tbl){
+        var side=tbl.getAttribute('data-side');
+        if(wrap._ctStash[side]!==undefined)tbl.querySelector('tbody').innerHTML=wrap._ctStash[side];
+      });
+      wrap._ctStash=null;
+      return;
+    }
+    if(wrap._ctStash)return;
+    wrap._ctStash={};
+    wrap.querySelectorAll('table.ctbl').forEach(function(tbl){
+      var side=tbl.getAttribute('data-side');
+      wrap._ctStash[side]=tbl.querySelector('tbody').innerHTML;
+      tbl.querySelectorAll('tr.saved').forEach(function(tr){tr.remove();});
+      var tpl=document.getElementById('ct-tpl-'+side);
+      if(tpl&&!tbl.querySelector('tr.edit'))tbl.querySelector('tbody').appendChild(tpl.content.cloneNode(true));
+    });
   }
   // Build 124: a service location's Name is picked from the locations
   // above — the dropdown lists the names typed in the locations table.
@@ -561,11 +600,16 @@
           if(el.type==='checkbox'||el.type==='radio')el.checked=false; else el.value='';
         });
         syncSvcNames();
+        // Build 130: clearing the row drops its payment row too, so the
+        // totals and the In Word lines follow at once.
+        buildPaymentRows();
         return;
       }
       tr.remove();
       renumber(tbody);
       syncSvcNames();
+      // Build 130: deleting a format row drops its payment row too.
+      buildPaymentRows();
       return;
     }
     var add=e.target.closest('[data-fmt-add]');
@@ -587,6 +631,10 @@
       tbody.appendChild(row);
       renumber(tbody);
       syncSvcNames();
+      // Build 130: a new format row is blank, so it adds no payment row
+      // yet — but the rebuild keeps the table, the totals and the In
+      // Word lines in step with the format as it is edited.
+      buildPaymentRows();
       return;
     }
     var addSvc=e.target.closest('#addService');
@@ -617,4 +665,5 @@
 })();
 </script>
 {{ contacts_script() }}
+{{ sof_number_script() }}
 {% endblock %}

@@ -40,7 +40,14 @@
 
 {% macro contacts_table(side, rows, edit_rows, locked, allow_am) %}
 {% set side_label = dict(contact_sides)[side] %}
-{% set used = (rows + edit_rows) | map(attribute='ctype') | list %}
+{# Build 130: when the account manager cannot change (a finished client,
+   not locked — a locked table is already read-only), his rows still show,
+   as plain display rows with no hidden inputs and no Remove button, and
+   they do not count toward the types already used, so the blank row for
+   adding another contact still appears. #}
+{% set ro_am = (not allow_am and not locked) %}
+{% set _counted = (rows | rejectattr('ctype', 'equalto', 'account_manager') | list) if ro_am else rows %}
+{% set used = (_counted + edit_rows) | map(attribute='ctype') | list %}
 {% set available = 4 if allow_am else 3 %}
 <div class="ctbl-wrap">
 <h4>{{ side_label }}</h4>
@@ -48,6 +55,17 @@
   <thead><tr><th>Type of Contact <span class="req">*</span></th><th>Name <span class="req">*</span></th><th>Department <span class="req">*</span></th><th>Designation <span class="req">*</span></th><th>Phone <span class="req">*</span></th><th>Email <span class="req">*</span></th><th></th></tr></thead>
   <tbody>
   {% for r in rows %}
+    {% if ro_am and r.ctype == 'account_manager' %}
+    <tr class="saved">
+      <td>{{ contact_kind_label[r.ctype] }}</td>
+      <td>{{ r.name }}</td>
+      <td>{% if side == 'hrc' %}{{ dept_names.get(r.department_id, '—') }}{% else %}{{ r.department_name }}{% endif %}</td>
+      <td>{{ r.designation }}</td>
+      <td>{{ r.phone }}</td>
+      <td>{{ r.email }}</td>
+      <td></td>
+    </tr>
+    {% else %}
     <tr class="saved">
       <td>{{ contact_kind_label[r.ctype] }}{{ hid('c_' ~ side ~ '_type', r.ctype) if not locked }}</td>
       <td>{{ r.name }}{% if side == 'hrc' %}{{ hid('c_' ~ side ~ '_user', r.user_id) if not locked }}{% else %}{{ hid('c_' ~ side ~ '_name', r.name) if not locked }}{% endif %}</td>
@@ -57,6 +75,7 @@
       <td>{{ r.email }}{{ hid('c_' ~ side ~ '_email', r.email) if not locked }}</td>
       <td>{% if not locked %}<button class="b sm dg" type="button" data-ct-remove>Remove</button>{% endif %}</td>
     </tr>
+    {% endif %}
   {% endfor %}
   {% for r in edit_rows %}
     {{ ct_edit_row(side, r, used, allow_am) }}
@@ -67,7 +86,11 @@
   </tbody>
 </table></div>
 <p class="hint ct-err" data-ct-err hidden></p>
-{% if not locked %}<template id="ct-tpl-{{ side }}">{{ ct_edit_row(side, None, [], allow_am) }}</template>{% endif %}
+{# Build 130: the blank-row template is always rendered, even on a locked
+   table — on Add services the account manager picks a service type the
+   client does not have yet, and the script clears the stored rows and
+   clones this template so the new service's own contacts can be typed. #}
+<template id="ct-tpl-{{ side }}">{{ ct_edit_row(side, None, [], allow_am) }}</template>
 </div>
 {% endmacro %}
 

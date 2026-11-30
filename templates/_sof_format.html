@@ -39,7 +39,7 @@
 {% macro sof_body(i, r, fmap, am_mode, services_blank, show_wo=True) %}
   <div class="fmt-banner">SERVICE DETAILS</div>
   <div class="sofrow">
-    <div class="soffield"><label>{{ fmap['sof_number'].name }} <span class="req">*</span></label><input class="fmt-in" name="sof_number" type="text" maxlength="255" value="{{ r.sof_number }}"></div>
+    <div class="soffield"><label>{{ fmap['sof_number'].name }} <span class="req">*</span></label><input class="fmt-in" name="sof_number" type="text" maxlength="255" value="{{ r.sof_number }}" data-check-url="{{ url_for('clients.sof_number_check') }}"><div class="sub" data-sof-num-warn hidden style="color:#b3261e">This SOF number is already used on another SOF. Use a different number.</div></div>
     <div class="soffield"></div>
     <div class="soffield"></div>
   </div>
@@ -185,4 +185,54 @@
       {% if r.work_order_file %}<span class="hint">Uploaded: {{ r.work_order_file_name or 'work order' }}</span>{% endif %}</div>
     {% endif %}
   </div>
+{% endmacro %}
+
+{# Build 130: live duplicate warning for the SOF number box. One
+   debounced check per box as the user types: the same number typed in
+   another SOF row of this form warns at once, otherwise the server is
+   asked (?number=…&exclude=<this SOF's id on edit>). The warning is a
+   warning only — the save-time refusal stays as the backstop. Guarded
+   so calling the macro twice on one page attaches the listener once. #}
+{% macro sof_number_script() %}
+<script>
+(function(){
+  if (window.__sofNumCheck) return; window.__sofNumCheck = true;
+  function warn(input, show){
+    var w = input.parentElement.querySelector('[data-sof-num-warn]');
+    if (w) w.hidden = !show;
+  }
+  function excludeFor(input){
+    var form = input.closest('form');
+    if (form && form.dataset.sofId) return form.dataset.sofId;
+    var sec = input.closest('[data-svc]');
+    if (sec) {
+      var h = sec.querySelector('input[name="sof_existing"]');
+      if (h && h.value) return h.value;
+    }
+    return '';
+  }
+  document.addEventListener('input', function(e){
+    var input = e.target;
+    if (!input.matches || !input.matches('input[name="sof_number"]')) return;
+    warn(input, false);
+    clearTimeout(input._sofT);
+    var val = input.value.trim();
+    if (!val) return;
+    var dup = false;
+    document.querySelectorAll('input[name="sof_number"]').forEach(function(o){
+      if (o !== input && o.value.trim().toLowerCase() === val.toLowerCase()) dup = true;
+    });
+    if (dup) { warn(input, true); return; }
+    var url = input.dataset.checkUrl;
+    if (!url) return;
+    input._sofT = setTimeout(function(){
+      var ex = excludeFor(input);
+      fetch(url + '?number=' + encodeURIComponent(val) + (ex ? '&exclude=' + encodeURIComponent(ex) : ''))
+        .then(function(r){ return r.json(); })
+        .then(function(d){ if (input.value.trim() === val) warn(input, !!d.used); })
+        .catch(function(){});
+    }, 400);
+  });
+})();
+</script>
 {% endmacro %}

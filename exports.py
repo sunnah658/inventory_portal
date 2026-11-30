@@ -760,6 +760,7 @@ def sof_pdf(client, service, contacts, custom, code, company="",
         story.append(Paragraph("Service: " + (service.get("service") or service.get("service_type") or "—"), small))
     story.append(Spacer(1, 10))
     if service.get("work_order_file"):
+        story.append(Paragraph("Work order", h3))
         story.append(Paragraph("Work order file - " + service["work_order_file"], small))
 
     # ---- page 3: commercial details ----
