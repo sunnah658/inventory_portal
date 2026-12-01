@@ -1215,11 +1215,17 @@ def _sof_format_def_has_tables(defn):
     return any((s.get("kind") == "table") for s in (defn or {}).get("sections") or [])
 
 
-def _sof_format_types_with_tables(db):
-    """The service types whose format carries tables — the form shows
-    the format block only for these, the way it showed it only for
-    Internet/Data before the builder."""
-    return [t for t in SERVICE_TYPES if _sof_format_def_has_tables(_sof_format_def(db, t))]
+def _sof_format_types_with_content(db):
+    """The service types whose format has something to show on the
+    form (build 134: a table, a heading block, or an attachment
+    upload — before build 134 only tables counted, so a heading the
+    portal admin added to a table-less type never showed). The form
+    shows the format block only for these, the way it showed it only
+    for Internet/Data before the builder."""
+    def _has(defn):
+        return any((s.get("kind") in ("table", "heading", "attachment"))
+                   for s in (defn or {}).get("sections") or [])
+    return [t for t in SERVICE_TYPES if _has(_sof_format_def(db, t))]
 
 
 def _save_sof_format_def(db, service_type, definition, user_id):
@@ -2794,7 +2800,7 @@ def _show_form(db, form, cid=None, c=None, errors=None, am_mode=False, page1_loc
                            fields=fields, fmap=fmap, am_mode=am_mode, page1_locked=page1_locked,
                            services_blank=services_blank,
                            fmt_defs=_sof_format_defs(db),
-                           fmt_types=_sof_format_types_with_tables(db),
+                           fmt_types=_sof_format_types_with_content(db),
                            used_service_types=used_service_types or [],
                            contacts_locked=page1_locked if contacts_locked is None else contacts_locked,
                            contacts_fresh=contacts_fresh,
@@ -3673,7 +3679,7 @@ def sof_edit(cid, sid):
                                dept_names={d["id"]: d["name"] for d in _departments},
                                fmap=_fmap, service_types=SERVICE_TYPES,
                                fmt_def=_sof_format_def(db, row["service_type"]),
-                               fmt_types=_sof_format_types_with_tables(db),
+                               fmt_types=_sof_format_types_with_content(db),
                                work_orders=_work_order_uploads(db, sid))
     f = request.form
     # The SOF's own fields — the Service Type is fixed when the SOF is
@@ -3837,7 +3843,7 @@ def sof_edit(cid, sid):
                                dept_names={d["id"]: d["name"] for d in _departments},
                                fmap=_fmap, service_types=SERVICE_TYPES,
                                fmt_def=_sof_format_def(db, _r["service_type"]),
-                               fmt_types=_sof_format_types_with_tables(db),
+                               fmt_types=_sof_format_types_with_content(db),
                                work_orders=_work_order_uploads(db, sid))
     old = _sof_snapshot(row)
     old["client"] = _client_snapshot(c)
@@ -4865,6 +4871,18 @@ def sof_format():
         def _section(key):
             return next((s for s in defn["sections"] if s["key"] == key), None)
 
+        def _insert_at(item, after):
+            """Put a new block where the portal admin asked (build
+            134): at the top, after the section named by `after`, or
+            at the end when nothing was picked."""
+            if after == "__top__":
+                defn["sections"].insert(0, item)
+            elif after and any(s["key"] == after for s in defn["sections"]):
+                _i = next(i for i, s in enumerate(defn["sections"]) if s["key"] == after)
+                defn["sections"].insert(_i + 1, item)
+            else:
+                defn["sections"].append(item)
+
         def _save(msg):
             _save_sof_format_def(db, service, defn, g.user["id"])
             flash(msg, "ok")
@@ -4914,6 +4932,7 @@ def sof_format():
             return _save("Saved.")
         if kind == "add_table":
             heading = _clean(request.form.get("new_table_heading"), 255)
+            bar = _clean(request.form.get("new_table_bar"), 255)
             if not heading:
                 flash("Type the heading for the new table.", "error")
             elif any(s["heading"].lower() == heading.lower() for s in defn["sections"]):
@@ -4922,13 +4941,32 @@ def sof_format():
                 _n = 1
                 while any(s["key"] == f"custom{_n}" for s in defn["sections"]):
                     _n += 1
-                defn["sections"].append({"key": f"custom{_n}", "heading": heading, "kind": "table",
-                                         "bar": "", "required": False,
-                                         "columns": [{"key": "x1", "heading": "Column 1",
-                                                      "type": "text", "required": False}],
-                                         "comments": {"heading": "Technical details", "enabled": True},
-                                         "spans": []})
+                _insert_at({"key": f"custom{_n}", "heading": heading, "kind": "table",
+                            "bar": bar, "required": False,
+                            "columns": [{"key": "x1", "heading": "Column 1",
+                                         "type": "text", "required": False}],
+                            "comments": {"heading": "Technical details", "enabled": True},
+                            "spans": []},
+                           (request.form.get("new_table_after") or "").strip())
                 return _save("Table added.")
+        if kind == "add_heading":
+            # Build 134: a heading with no table under it — a heading
+            # the portal admin can put anywhere on the page, with its
+            # own sub-heading (blue bar), like a table's.
+            heading = _clean(request.form.get("new_heading_heading"), 255)
+            bar = _clean(request.form.get("new_heading_bar"), 255)
+            if not heading:
+                flash("Type the heading to add.", "error")
+            elif any(s["heading"].lower() == heading.lower() for s in defn["sections"]):
+                flash("A heading with that text is already on this page.", "error")
+            else:
+                _n = 1
+                while any(s["key"] == f"head{_n}" for s in defn["sections"]):
+                    _n += 1
+                _insert_at({"key": f"head{_n}", "heading": heading, "kind": "heading",
+                            "bar": bar},
+                           (request.form.get("new_heading_after") or "").strip())
+                return _save("Heading added.")
         if kind == "add_attachment":
             if any(s["key"] == "work_order" for s in defn["sections"]):
                 flash("The work order upload is already on this page.", "error")
@@ -4940,7 +4978,7 @@ def sof_format():
             sec = _section(parts[1])
             heading = _clean(request.form.get(f"new_col_heading_{sec['key']}"), 255) if sec else ""
             _t = (request.form.get(f"new_col_type_{sec['key']}") or "text").strip() if sec else "text"
-            if not sec:
+            if not sec or sec.get("kind") != "table":
                 flash("That table is gone — reload the page.", "error")
             elif not heading:
                 flash("Type the heading for the new column.", "error")
@@ -4970,6 +5008,22 @@ def sof_format():
                             return True
             return False
 
+        if kind == "del_heading" and len(parts) == 2:
+            # Build 134: take a table's or a heading's heading off,
+            # and leave the rest — the table and its values stay, a
+            # heading block with no heading keeps its sub-heading (or
+            # nothing, and the admin can delete it or type a new one).
+            sec = _section(parts[1])
+            if sec and sec.get("kind") in ("table", "heading"):
+                sec["heading"] = ""
+                return _save("Heading removed.")
+        if kind == "del_bar" and len(parts) == 2:
+            # Build 134: take a table's or a heading's sub-heading
+            # (blue bar) off, and leave the rest.
+            sec = _section(parts[1])
+            if sec and sec.get("kind") in ("table", "heading"):
+                sec["bar"] = ""
+                return _save("Sub-heading removed.")
         if kind == "del_table" and len(parts) == 2:
             sec = _section(parts[1])
             if sec:
@@ -4986,12 +5040,15 @@ def sof_format():
                 _save_sof_format_def(db, service, defn, g.user["id"])
                 if sec["key"] == "work_order":
                     flash("Work order upload removed from the form — the files already uploaded stay.", "ok")
+                elif sec.get("kind") == "heading":
+                    flash(f"'{sec['heading']}' heading deleted.", "ok")
                 else:
                     flash(f"'{sec['heading']}' deleted — its stored values are gone too.", "ok")
                 return redirect(url_for("clients.sof_format", service=service))
         if kind == "del_column" and len(parts) == 3:
             sec = _section(parts[1])
-            col = next((c for c in sec["columns"] if c["key"] == parts[2]), None) if sec else None
+            col = next((c for c in sec["columns"] if c["key"] == parts[2]), None) \
+                if sec and sec.get("kind") == "table" else None
             if sec and col:
                 if sec["key"] == "locations" and col["key"] in ("name", "address") and _fed_from(col["key"]):
                     flash(f"The {col['heading']} column feeds the dropdowns — change those dropdowns to another source first.", "error")
@@ -5055,7 +5112,7 @@ def sof_format():
                     return _save("Moved.")
         if kind in ("move_column_up", "move_column_down") and len(parts) == 3:
             sec = _section(parts[1])
-            if sec:
+            if sec and sec.get("kind") == "table":
                 _keys = [c["key"] for c in sec["columns"]]
                 if parts[2] in _keys:
                     _i = _keys.index(parts[2])
@@ -5098,7 +5155,7 @@ def sof_format():
                 _count = int(request.form.get(f"merge_count_{parts[1]}") or 0)
             except ValueError:
                 _start = _count = 0
-            if not sec or not any(c["key"] == _col for c in sec["columns"]):
+            if not sec or sec.get("kind") != "table" or not any(c["key"] == _col for c in sec["columns"]):
                 flash("Pick a column to merge.", "error")
             elif _start < 0 or _count < 2:
                 flash("Merge needs a start row and at least 2 rows.", "error")

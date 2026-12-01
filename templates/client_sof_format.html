@@ -3,15 +3,23 @@
 {% block title %}Services page format{% endblock %}
 {% block content %}
 <div class="tw"><div>
-<div class="card medium">
-  <h1>Services page format</h1>
-  <p class="hint" style="margin-bottom:14px">Set up the SOF page (page 2 of the Add Client form) for one service at a time. Pick the service, change its format, save — new SOFs of that service use the new format from now on. SOFs already made keep the format they were made with. The headings, the tables and their columns, the dropdowns and where they fetch from, the attachment upload and the comments sections are all set here. Deleting a table or a column deletes its stored values too, the way deleting a field does on the Form setup page; the work order files stay, only the upload box leaves the form.</p>
-  <form class="tools" method="get" action="{{ url_for('clients.sof_format') }}" style="margin-bottom:14px">
-    <label style="font-weight:bold">Service</label>
-    <select name="service">{% for t in service_types %}<option value="{{ t }}"{{ ' selected' if t == service }}>{{ t }}</option>{% endfor %}</select>
-    <button class="b" type="submit">Load</button>
-  </form>
-  <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div class="card">
+  <div class="fmt-top">
+    <div>
+      <h1>Services page format</h1>
+      <p class="hint">Set up the SOF page (page 2 of the Add Client form) for one service at a time. Pick the service, change its format, save — new SOFs of that service use the new format from now on. SOFs already made keep the format they were made with.</p>
+    </div>
+    <div class="fmt-topacts">
+      <form class="tools" method="get" action="{{ url_for('clients.sof_format') }}">
+        <label style="font-weight:bold">Service</label>
+        <select name="service">{% for t in service_types %}<option value="{{ t }}"{{ ' selected' if t == service }}>{{ t }}</option>{% endfor %}</select>
+        <button class="b" type="submit">Load</button>
+      </form>
+      <button class="b p" type="submit" form="fmt-post" name="action" value="save">Save format</button>
+    </div>
+  </div>
+  <div class="fmt-note" style="margin:0 0 14px">Deleting a table or a column deletes its stored values too, the way deleting a field does on the Form setup page; the work order files stay, only the upload box leaves the form.</div>
+  <form method="post" id="fmt-post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="service" value="{{ service }}">
     <div class="fm" style="margin-bottom:14px">
       <div class="fd"><label>Heading over the SERVICE DETAILS block</label><input name="banner" type="text" maxlength="255" value="{{ defn.banner }}"></div>
@@ -28,69 +36,87 @@
       <td><button class="b sm" type="submit" name="action" value="add_field:{{ key }}">+ Add back</button></td>
     </tr>{% endif %}{% endfor %}
     </tbody></table></div>
+    {% set _tcount = namespace(n=0) %}
     {% for sec in defn.sections %}
-    <h2 style="margin-top:18px">{{ sec.heading or '(no heading)' }}</h2>
-    <div class="fm">
-      <div class="fd"><label>Heading</label><input name="sec_heading_{{ sec.key }}" type="text" maxlength="255" value="{{ sec.heading }}"></div>
-      <div class="fd"><label>Blue bar above it (blank for none)</label><input name="sec_bar_{{ sec.key }}" type="text" maxlength="255" value="{{ sec.bar or '' }}"></div>
-    </div>
-    <div class="acts" style="margin:6px 0 10px">
-      <button class="b sm" type="submit" name="action" value="move_section_up:{{ sec.key }}">&uarr;</button>
-      <button class="b sm" type="submit" name="action" value="move_section_down:{{ sec.key }}">&darr;</button>
-      <button class="b sm dg" type="submit" name="action" value="del_table:{{ sec.key }}" onclick="return confirm('Delete ‘{{ sec.heading }}’ and everything entered in it?');">Delete {{ 'table' if sec.kind == 'table' else 'upload' }}</button>
-    </div>
-    {% if sec.kind == 'table' %}
-    <div class="tb"><table><thead><tr><th>Column heading</th><th>Data format</th><th>Dropdown fetches from</th><th>Options (one per line, for a fixed list)</th><th>Required</th><th></th></tr></thead><tbody>
-    {% for col in sec.columns %}<tr>
-      <td><input name="col_{{ sec.key }}_{{ col.key }}_heading" type="text" maxlength="255" value="{{ col.heading }}" style="min-width:140px"></td>
-      <td><select name="col_{{ sec.key }}_{{ col.key }}_type">{% for t, l in column_types %}<option value="{{ t }}"{{ ' selected' if col.type == t }}>{{ l }}</option>{% endfor %}</select></td>
-      <td>{% if col.type == 'dropdown' %}<select name="col_{{ sec.key }}_{{ col.key }}_source">{% for s, l in sources %}<option value="{{ s }}"{{ ' selected' if col.source == s }}>{{ l }}</option>{% endfor %}</select><br><input name="col_{{ sec.key }}_{{ col.key }}_source_dept" type="text" maxlength="255" value="{{ col.source_dept or '' }}" placeholder="Department, for Users" style="margin-top:4px">{% else %}&mdash;{% endif %}</td>
-      <td>{% if col.type == 'dropdown' and col.source == 'fixed' %}<textarea name="col_{{ sec.key }}_{{ col.key }}_options" rows="2">{{ col.options|join('\n') if col.options }}</textarea>{% else %}&mdash;{% endif %}</td>
-      <td><input type="checkbox" name="col_{{ sec.key }}_{{ col.key }}_required"{{ ' checked' if col.required }}></td>
-      <td style="white-space:nowrap"><button class="b sm" type="submit" name="action" value="move_column_up:{{ sec.key }}:{{ col.key }}">&uarr;</button> <button class="b sm" type="submit" name="action" value="move_column_down:{{ sec.key }}:{{ col.key }}">&darr;</button> <button class="b sm dg" type="submit" name="action" value="del_column:{{ sec.key }}:{{ col.key }}" onclick="return confirm('Delete the ‘{{ col.heading }}’ column and everything entered in it?');">Delete</button></td>
-    </tr>{% endfor %}
-    </tbody></table></div>
-    {% set _missing_cols = [] %}
-    {% if sec.key in builtin_columns %}{% for dcol in (default_sections|selectattr('key', 'equalto', sec.key)|first).columns %}{% if dcol.key not in sec.columns|map(attribute='key')|list %}{% set _ = _missing_cols.append(dcol) %}{% endif %}{% endfor %}{% endif %}
-    {% if _missing_cols %}
-    <div class="fmt-note" style="margin-top:10px">
-      <b>Restore a deleted column</b> <span class="hint">— back empty: the stored values are gone for good.</span><br>
-      {% for dcol in _missing_cols %}<button class="b sm" type="submit" name="action" value="restore_column:{{ sec.key }}:{{ dcol.key }}" style="margin:4px 4px 0 0">+ {{ dcol.heading }}</button>{% endfor %}
-    </div>
-    {% endif %}
-    <div class="fm" style="margin-top:10px">
-      <div class="fd"><label>New column — heading</label><input name="new_col_heading_{{ sec.key }}" type="text" maxlength="255" placeholder="for example Site code"></div>
-      <div class="fd"><label>Data format</label><select name="new_col_type_{{ sec.key }}">{% for t, l in column_types %}<option value="{{ t }}">{{ l }}</option>{% endfor %}</select></div>
-      <div class="fd"><label>&nbsp;</label><button class="b" type="submit" name="action" value="add_column:{{ sec.key }}">+ Add column</button></div>
-    </div>
-    <div class="fmt-note" style="margin-top:10px">
-      {% if sec.comments and sec.comments.enabled %}
-      <b>Comments section</b> — <input name="cmt_heading_{{ sec.key }}" type="text" maxlength="255" value="{{ sec.comments.heading }}" style="width:220px">
-      <button class="b sm dg" type="submit" name="action" value="del_comments:{{ sec.key }}" onclick="return confirm('Delete the comments section and its stored comments?');">Delete</button>
-      {% else %}
-      <b>Comments section</b> — off this table.
-      <button class="b sm" type="submit" name="action" value="add_comments:{{ sec.key }}">+ Add comments section</button>
+    {% if sec.kind == 'table' %}{% set _tcount.n = _tcount.n + 1 %}{% endif %}
+    <div class="fmt-sec">
+      <div class="fmt-secbar"><span>{{ sec.bar or sec.heading or '(no heading)' }}</span>
+        <span class="fmt-secacts">
+          <span class="fmt-kind">{{ 'TABLE ' ~ _tcount.n if sec.kind == 'table' else ('HEADING' if sec.kind == 'heading' else 'UPLOAD') }}</span>
+          <button class="b sm fmt-barbtn" type="submit" name="action" value="move_section_up:{{ sec.key }}">&uarr;</button>
+          <button class="b sm fmt-barbtn" type="submit" name="action" value="move_section_down:{{ sec.key }}">&darr;</button>
+          {% if sec.kind in ('table', 'heading') %}
+          <button class="b sm fmt-barbtn" type="submit" name="action" value="del_heading:{{ sec.key }}" onclick="return confirm('Take the heading off ‘{{ sec.heading }}’? The rest stays.');">Remove heading</button>
+          <button class="b sm fmt-barbtn" type="submit" name="action" value="del_bar:{{ sec.key }}" onclick="return confirm('Take the sub-heading off ‘{{ sec.heading }}’? The rest stays.');">Remove sub-heading</button>
+          {% endif %}
+          <button class="b sm fmt-barbtn dg" type="submit" name="action" value="del_table:{{ sec.key }}" onclick="return confirm('{{ 'Delete the heading ‘' ~ sec.heading ~ '’?' if sec.kind == 'heading' else 'Delete ‘' ~ sec.heading ~ '’ and everything entered in it?' }}');">Delete {{ 'table' if sec.kind == 'table' else ('heading' if sec.kind == 'heading' else 'upload') }}</button>
+        </span>
+      </div>
+      <div class="fmt-secbody">
+      <div class="fm">
+        <div class="fd"><label>Heading</label><input name="sec_heading_{{ sec.key }}" type="text" maxlength="255" value="{{ sec.heading }}"></div>
+        <div class="fd"><label>Blue bar above it (blank for none)</label><input name="sec_bar_{{ sec.key }}" type="text" maxlength="255" value="{{ sec.bar or '' }}"></div>
+      </div>
+      {% if sec.kind == 'table' %}
+      <div class="tb"><table class="fixed"><colgroup><col style="width:20%"><col style="width:12%"><col style="width:22%"><col style="width:18%"><col style="width:6%"><col style="width:22%"></colgroup><thead><tr><th>Column heading</th><th>Data format</th><th>Dropdown fetches from</th><th>Options (one per line, for a fixed list)</th><th>Required</th><th></th></tr></thead><tbody>
+      {% for col in sec.columns %}<tr>
+        <td><input name="col_{{ sec.key }}_{{ col.key }}_heading" type="text" maxlength="255" value="{{ col.heading }}" style="min-width:140px"></td>
+        <td><select name="col_{{ sec.key }}_{{ col.key }}_type">{% for t, l in column_types %}<option value="{{ t }}"{{ ' selected' if col.type == t }}>{{ l }}</option>{% endfor %}</select></td>
+        <td>{% if col.type == 'dropdown' %}<select name="col_{{ sec.key }}_{{ col.key }}_source">{% for s, l in sources %}<option value="{{ s }}"{{ ' selected' if col.source == s }}>{{ l }}</option>{% endfor %}</select><br><input name="col_{{ sec.key }}_{{ col.key }}_source_dept" type="text" maxlength="255" value="{{ col.source_dept or '' }}" placeholder="Department, for Users" style="margin-top:4px">{% else %}&mdash;{% endif %}</td>
+        <td>{% if col.type == 'dropdown' and col.source == 'fixed' %}<textarea name="col_{{ sec.key }}_{{ col.key }}_options" rows="2">{{ col.options|join('\n') if col.options }}</textarea>{% else %}&mdash;{% endif %}</td>
+        <td><input type="checkbox" name="col_{{ sec.key }}_{{ col.key }}_required"{{ ' checked' if col.required }}></td>
+        <td style="white-space:nowrap"><button class="b sm" type="submit" name="action" value="move_column_up:{{ sec.key }}:{{ col.key }}">&uarr;</button> <button class="b sm" type="submit" name="action" value="move_column_down:{{ sec.key }}:{{ col.key }}">&darr;</button> <button class="b sm dg" type="submit" name="action" value="del_column:{{ sec.key }}:{{ col.key }}" onclick="return confirm('Delete the ‘{{ col.heading }}’ column and everything entered in it?');">Delete</button></td>
+      </tr>{% endfor %}
+      </tbody></table></div>
+      {% set _missing_cols = [] %}
+      {% if sec.key in builtin_columns %}{% for dcol in (default_sections|selectattr('key', 'equalto', sec.key)|first).columns %}{% if dcol.key not in sec.columns|map(attribute='key')|list %}{% set _ = _missing_cols.append(dcol) %}{% endif %}{% endfor %}{% endif %}
+      {% if _missing_cols %}
+      <div class="fmt-note" style="margin-top:10px">
+        <b>Restore a deleted column</b> <span class="hint">— back empty: the stored values are gone for good.</span><br>
+        {% for dcol in _missing_cols %}<button class="b sm" type="submit" name="action" value="restore_column:{{ sec.key }}:{{ dcol.key }}" style="margin:4px 4px 0 0">+ {{ dcol.heading }}</button>{% endfor %}
+      </div>
       {% endif %}
-    </div>
-    <div style="margin-top:10px">
-      <b>Merge rows</b>
-      <span class="hint"> — join rows into one cell in a column, the way the Payment Breakdown merges a service over its locations. Rows are counted from 1.</span><br>
-      <select name="merge_col_{{ sec.key }}">{% for col in sec.columns %}<option value="{{ col.key }}">{{ col.heading }}</option>{% endfor %}</select>
-      <label>from row <input name="merge_start_{{ sec.key }}" type="number" min="0" value="0" style="width:70px"></label>
-      <label>over <input name="merge_count_{{ sec.key }}" type="number" min="2" value="2" style="width:70px"> rows</label>
-      <button class="b sm" type="submit" name="action" value="merge:{{ sec.key }}">Merge</button>
+      <div class="fm" style="margin-top:10px">
+        <div class="fd"><label>New column — heading</label><input name="new_col_heading_{{ sec.key }}" type="text" maxlength="255" placeholder="for example Site code"></div>
+        <div class="fd"><label>Data format</label><select name="new_col_type_{{ sec.key }}">{% for t, l in column_types %}<option value="{{ t }}">{{ l }}</option>{% endfor %}</select></div>
+        <div class="fd"><label>&nbsp;</label><button class="b" type="submit" name="action" value="add_column:{{ sec.key }}">+ Add column</button></div>
+      </div>
+      <div class="fmt-note" style="margin-top:10px">
+        {% if sec.comments and sec.comments.enabled %}
+        <b>Comments section</b> — <input name="cmt_heading_{{ sec.key }}" type="text" maxlength="255" value="{{ sec.comments.heading }}" style="width:220px">
+        <button class="b sm dg" type="submit" name="action" value="del_comments:{{ sec.key }}" onclick="return confirm('Delete the comments section and its stored comments?');">Delete</button>
+        {% else %}
+        <b>Comments section</b> — off this table.
+        <button class="b sm" type="submit" name="action" value="add_comments:{{ sec.key }}">+ Add comments section</button>
+        {% endif %}
+      </div>
+      <div class="fmt-secfoot">
+        <span class="fmt-mgroup">Merge: <select name="merge_col_{{ sec.key }}">{% for col in sec.columns %}<option value="{{ col.key }}">{{ col.heading }}</option>{% endfor %}</select> from row <input name="merge_start_{{ sec.key }}" type="number" min="0" value="0" style="width:70px"> over <input name="merge_count_{{ sec.key }}" type="number" min="2" value="2" style="width:70px"> rows <button class="b sm" type="submit" name="action" value="merge:{{ sec.key }}">Merge</button></span>
+        <span class="hint">Rows are counted from 1 — join rows into one cell in a column, the way the Payment Breakdown merges a service over its locations.</span>
+      </div>
       {% for sp in sec.spans or [] %}<p class="hint" style="margin:6px 0 0">Rows {{ sp.start + 1 }}&ndash;{{ sp.start + sp.count }} merged in ‘{{ (sec.columns|selectattr('key', 'equalto', sp.column)|first).heading if (sec.columns|selectattr('key', 'equalto', sp.column)|list) else sp.column }}’ <button class="b sm" type="submit" name="action" value="split:{{ sec.key }}:{{ loop.index0 }}">Split</button></p>{% endfor %}
+      {% elif sec.kind == 'attachment' %}
+      <p class="hint">An upload box on the form — one file per SOF, kept as a dated history like the work order files.</p>
+      {% elif sec.kind == 'heading' %}
+      <p class="hint">A heading on the form, the SOF View and the SOF PDF — with no table under it. Move it up or down to put it anywhere on the page.</p>
+      {% endif %}
+      </div>
     </div>
-    {% elif sec.kind == 'attachment' %}
-    <p class="hint">An upload box on the form — one file per SOF, kept as a dated history like the work order files.</p>
-    {% endif %}
     {% endfor %}
     <div class="fm" style="margin-top:18px">
       <div class="fd"><label>New table — heading</label><input name="new_table_heading" type="text" maxlength="255" placeholder="for example Fibre routes"></div>
+      <div class="fd"><label>Sub-heading (blue bar, blank for none)</label><input name="new_table_bar" type="text" maxlength="255" placeholder="for example ROUTES"></div>
+      <div class="fd"><label>Put it</label><select name="new_table_after"><option value="__top__">At the top</option>{% for s in defn.sections %}<option value="{{ s.key }}">After ‘{{ s.heading or s.bar or s.key }}’</option>{% endfor %}<option value="" selected>At the end</option></select></div>
       <div class="fd"><label>&nbsp;</label><button class="b" type="submit" name="action" value="add_table">+ Add table</button></div>
       {% if 'work_order' not in defn.sections|map(attribute='key')|list %}
       <div class="fd"><label>&nbsp;</label><button class="b" type="submit" name="action" value="add_attachment">+ Add work order upload</button></div>
       {% endif %}
+    </div>
+    <div class="fm" style="margin-top:10px">
+      <div class="fd"><label>New heading</label><input name="new_heading_heading" type="text" maxlength="255" placeholder="for example Fibre routes"></div>
+      <div class="fd"><label>Sub-heading (blue bar, blank for none)</label><input name="new_heading_bar" type="text" maxlength="255" placeholder="for example ROUTES"></div>
+      <div class="fd"><label>Put it</label><select name="new_heading_after"><option value="__top__">At the top</option>{% for s in defn.sections %}<option value="{{ s.key }}">After ‘{{ s.heading or s.bar or s.key }}’</option>{% endfor %}<option value="" selected>At the end</option></select></div>
+      <div class="fd"><label>&nbsp;</label><button class="b" type="submit" name="action" value="add_heading">+ Add heading</button></div>
     </div>
     {% set _missing_tables = default_sections|selectattr('kind', 'equalto', 'table')|rejectattr('key', 'in', defn.sections|map(attribute='key')|list)|list %}
     {% if _missing_tables %}
@@ -104,6 +130,6 @@
   <div class="acts" style="margin-top:16px"><a class="b" href="{{ url_for('ddb.index', tab='clients') }}">Back to Client onboarding</a></div>
 </div></div>
 <div class="stack rail"><div class="card"><h2>Good to know</h2>
-  <p class="hint">A dropdown column fetches its options from somewhere you choose: a column of the Locations table the form already keeps, the departments, the users (of the department you type, or all users when it is blank), or a fixed list you type, one option per line. A column set to Attachment puts an upload box on the form for that row. Merge joins rows into one cell spanning them; Split cuts a merged cell back into separate rows. A changed format only affects new SOFs.</p></div>
+  <p class="hint">A dropdown column fetches its options from somewhere you choose: a column of the Locations table the form already keeps, the departments, the users (of the department you type, or all users when it is blank), or a fixed list you type, one option per line. A column set to Attachment puts an upload box on the form for that row. A heading puts a heading on the page with no table under it — add one anywhere, with or without a sub-heading. Remove heading or Remove sub-heading takes just that line off; the table and its values stay. Merge joins rows into one cell spanning them; Split cuts a merged cell back into separate rows. A changed format only affects new SOFs.</p></div>
   {{ quick_card([('Back to Client onboarding', url_for('ddb.index', tab='clients'), True)]) }}</div></div>
 {% endblock %}

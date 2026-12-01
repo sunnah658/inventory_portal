@@ -563,6 +563,21 @@ def _display_heading(heading):
                     for i, w in enumerate(_words))
 
 
+def _merged_cell_style(col, start, count):
+    """The style commands that make one merged run read as a single
+    cell (build 134): the run's own background, flat across its rows,
+    over the zebra that ROWBACKGROUNDS paints through it — the zebra
+    colour the run starts on, white on an even data row, #F3F7FA on
+    an odd one — and the merged text vertically centred in the run,
+    instead of sitting at its top. `start` and `count` are in data-row
+    coordinates; the table's header row is row 0. The commands go
+    AFTER the ROWBACKGROUNDS entry, so they win over it, and the
+    neighbouring columns keep their own zebra."""
+    _bg = colors.white if start % 2 == 0 else colors.HexColor("#F3F7FA")
+    return [("BACKGROUND", (col, 1 + start), (col, start + count), _bg),
+            ("VALIGN", (col, 1 + start), (col, start + count), "MIDDLE")]
+
+
 def sof_pdf(client, service, contacts, custom, code, company="",
             company_address="", qr_url="", fmt=None, commercial=None, approver=None,
             fmt_def=None):
@@ -656,6 +671,7 @@ def sof_pdf(client, service, contacts, custom, code, company="",
                         _prev = _c + 1
             for (_c, _s, _n) in spans:
                 _style.append(("SPAN", (_c, 1 + _s), (_c, _s + _n)))
+                _style.extend(_merged_cell_style(_c, _s, _n))
         else:
             _style.append(("GRID", (0, 0), (-1, -1), 0.4, border))
         t.setStyle(TableStyle(_style))
@@ -773,6 +789,29 @@ def sof_pdf(client, service, contacts, custom, code, company="",
                   "others": [36, 120, 100, usable - 36 - 120 - 100 - 90, 90]}
     _rendered_any = False
     for _sec in _defn.get("sections") or []:
+        if _sec.get("kind") == "heading":
+            # Build 134: a heading the portal admin added to the page
+            # (build 133 had no heading-only block) — its sub-heading
+            # prints as the blue bar it is on the form, its heading as
+            # a heading under it. A block with neither prints nothing.
+            if _sec.get("bar"):
+                story.append(Spacer(1, 8))
+                _bar_s = ParagraphStyle("hbar", fontName=font["bold"], fontSize=10, leading=13,
+                                        textColor=colors.white)
+                story.append(Table([[Paragraph(_pdf_text(_sec["bar"]), _bar_s)]],
+                                   colWidths=[usable],
+                                   style=[("BACKGROUND", (0, 0), (-1, -1), accent),
+                                          ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                                          ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                                          ("TOPPADDING", (0, 0), (-1, -1), 4),
+                                          ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+                _rendered_any = True
+            if _sec.get("heading"):
+                _h3c = ParagraphStyle("h3close", fontName=font["bold"], fontSize=10, textColor=ink,
+                                      leading=13, spaceBefore=2 if _sec.get("bar") else 8, spaceAfter=4)
+                story.append(Paragraph(_display_heading(_sec["heading"]), _h3c))
+                _rendered_any = True
+            continue
         if _sec.get("kind") != "table":
             continue
         _key = _sec["key"]
@@ -855,6 +894,7 @@ def sof_pdf(client, service, contacts, custom, code, company="",
                                                   _p.get("otc") or "", _p.get("mrc_unit") or "",
                                                   _p.get("mrc") or ""])])
     _pay_spans = []
+    _pay_fixes = []
     _i = 0
     while _i < len(_pay_rows):
         _j = _i + 1
@@ -862,6 +902,7 @@ def sof_pdf(client, service, contacts, custom, code, company="",
             _j += 1
         if _j - _i > 1:
             _pay_spans.append(("SPAN", (1, 1 + _i), (1, _j)))
+            _pay_fixes.extend(_merged_cell_style(1, _i, _j - _i))
         _i = _j
     _pay_t = Table(_pay_data, colWidths=_pay_w, repeatRows=1)
     # Build 132: no GRID here — a full grid draws a horizontal line
@@ -869,7 +910,10 @@ def sof_pdf(client, service, contacts, custom, code, company="",
     # separate cells. The lines are drawn by hand instead: the outer
     # box, the verticals, and one horizontal line under each row — but
     # where two rows share a service, the line stops at the Service
-    # column, so the merged cell stays one clean block.
+    # column, so the merged cell stays one clean block. Build 134:
+    # the merged run also gets its own flat background over the zebra
+    # and its name centred vertically — the zebra banding through the
+    # cell and the top alignment are what was left after build 132.
     _pay_lines = [("BOX", (0, 0), (-1, -1), 0.4, border),
                   ("LINEBELOW", (0, 0), (-1, 0), 0.4, border)]
     for _c in range(1, 7):
@@ -885,7 +929,7 @@ def sof_pdf(client, service, contacts, custom, code, company="",
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, light]),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)] + _pay_lines + _pay_spans))
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)] + _pay_lines + _pay_spans + _pay_fixes))
     story.append(_pay_t)
     _tot_r = ParagraphStyle("totr", fontName=font["bold"], fontSize=9, leading=12, alignment=2)
     _tot = Table([[Paragraph("<b>Total</b>", ParagraphStyle("tot", fontName=font["bold"], fontSize=9, leading=12, alignment=2)),

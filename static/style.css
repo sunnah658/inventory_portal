@@ -247,6 +247,28 @@ details.dt .pop{position:absolute;right:0;top:36px;z-index:15;background:var(--p
 /* Build 133: the note boxes on the Services page format (builder) —
    the comments section, the merge controls and the restore buttons. */
 .fmt-note{background:#dce6f1;border-radius:6px;padding:8px 10px;font-size:12px}
+/* Build 134: the format builder page, wide and professional — the
+   card fills its column (no 820px cap), the title and the Service
+   picker share one top bar with Save, and every section is its own
+   card with a dark blue bar, the merge controls on one line. */
+.fmt-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:10px}
+.fmt-top h1{margin:0 0 4px}
+.fmt-top .hint{margin:0;max-width:640px}
+.fmt-topacts{display:flex;gap:8px;align-items:flex-end;flex:none;flex-wrap:wrap}
+.fmt-topacts .tools{margin:0}
+.fmt-sec{border:1px solid var(--line);border-radius:14px;margin:0 0 16px;overflow:hidden}
+.fmt-sec .tb select{max-width:190px}
+.fmt-sec .tb textarea{width:170px;min-width:0}
+.fmt-sec .tb input{max-width:220px}
+.fmt-sec .tb th{white-space:normal}
+.fmt-secbar{background:#1f497d;color:#fff;font-weight:700;padding:9px 14px;font-size:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.fmt-secacts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.fmt-kind{font-size:11px;letter-spacing:.08em;border:1px solid rgba(255,255,255,.55);border-radius:99px;padding:2px 8px;white-space:nowrap}
+.fmt-barbtn{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.55);height:30px;padding:0 10px;font-size:.8rem}
+.fmt-barbtn.dg{color:#ffb3b3;border-color:rgba(255,179,179,.7)}
+.fmt-secbody{padding:14px 16px 16px}
+.fmt-secfoot{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--soft)}
+.fmt-mgroup{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 /* Build 129: one work order per row on the SOF Edit page — the
    download, the upload date, and the Delete button, one under another. */
 .wo-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}

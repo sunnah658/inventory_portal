@@ -113,7 +113,7 @@
     {% set _ex = (r.format.extra[sec.key] or []) if _builtin else [] %}
     {% set _legacy_name = {'locations': {'name': 'loc_name', 'address': 'loc_address', 'coordinates': 'loc_coords'}, 'service_locations': {'name': 'svc_name', 'bandwidth': 'svc_bandwidth', 'remarks': 'svc_remarks'}, 'ggc': {'name': 'ggc_name', 'bandwidth': 'ggc_bandwidth', 'remarks': 'ggc_remarks'}, 'fna': {'name': 'fna_name', 'bandwidth': 'fna_bandwidth', 'remarks': 'fna_remarks'}, 'data_connectivity': {'location_a': 'dc_location_a', 'location_b': 'dc_location_b', 'bandwidth': 'dc_bandwidth', 'remarks': 'dc_remarks'}, 'others': {'location_name': 'oth_location', 'service': 'oth_service', 'service_details': 'oth_details', 'remarks': 'oth_remarks'}} %}
     {% set _legacy_kind = {'service_locations': 'svc-name', 'ggc': 'ggc-name', 'fna': 'fna-name', 'data_connectivity': 'dc-loc'} %}
-    <div class="fmt-sub"><span>{{ sec.heading }}</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
+    <div class="fmt-sub">{% if sec.heading %}<span>{{ sec.heading }}</span>{% endif %}<button class="b sm" type="button" data-fmt-add{% if not sec.heading %} style="margin-left:auto"{% endif %}>+ Add</button></div>
     <table class="fmt-tbl">
       <thead><tr><th style="width:36px"></th><th style="width:36px">{{ 'SI' if sec.key == 'locations' else 'SL' }}</th>{% for col in sec.columns %}<th>{{ col.heading }}</th>{% endfor %}</tr></thead>
       <tbody>
@@ -142,6 +142,12 @@
       </tbody>
     </table>
     {% if sec.comments and sec.comments.enabled %}<div class="fmt-comment"><label>{{ sec.comments.heading }} comment</label><textarea class="fmt-ta" name="fmt_comment_{{ sec.key }}_{{ i }}" rows="2">{{ r.format.comments[sec.key] or '' }}</textarea></div>{% endif %}
+    {% elif sec.kind == 'heading' %}
+    {# Build 134: a heading with no table under it — the bar above it
+       already printed (the same bar every section gets), the heading
+       prints as a sub-heading line, and a block with neither prints
+       nothing on the form. #}
+    {% if sec.heading %}<div class="fmt-sub"><span>{{ sec.heading }}</span></div>{% endif %}
     {% elif sec.kind == 'attachment' and show_wo %}
     <div class="fmt-bar">{{ sec.heading|upper }}</div>
     <div class="fmt-wo"><label>Work order file</label><input type="file" name="work_order_file_{{ i }}">

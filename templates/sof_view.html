@@ -8,6 +8,7 @@ table.f td, table.f th{border:1px solid var(--line);padding:6px 8px;text-align:l
 table.f th{background:var(--chip)}
 table.f td.num{text-align:right}
 .cmt{margin:4px 0 14px 0}
+.fmt-bar{background:#4f81bd;color:#fff;font-weight:700;padding:6px 10px;font-size:13px;margin:14px 0 0}
 .sig{display:flex;gap:40px;margin-top:18px}
 .sigcol{flex:1}
 .sigcol .sigh{font-weight:700;margin-bottom:12px}
@@ -67,7 +68,13 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
      column downloads from the format-attachment route. #}
   {% set _BUILTIN = {'locations': ('name', 'address', 'coordinates'), 'service_locations': ('name', 'bandwidth', 'remarks'), 'ggc': ('name', 'bandwidth', 'remarks'), 'fna': ('name', 'bandwidth', 'remarks'), 'data_connectivity': ('location_a', 'location_b', 'bandwidth', 'remarks'), 'others': ('location_name', 'service', 'service_details', 'remarks')} %}
   {% set _W = {'locations': ('34%', '30%', '30%'), 'service_locations': ('34%', '30%', '30%'), 'ggc': ('34%', '30%', '30%'), 'fna': ('34%', '30%', '30%'), 'data_connectivity': ('17%', '17%', '30%', '30%'), 'others': ('17%', '17%', '30%', '30%')} %}
-  {% for sec in fmt_def.sections if sec.kind == 'table' %}
+  {% for sec in fmt_def.sections %}
+  {% if sec.kind == 'heading' %}
+    {# Build 134: a heading with no table under it — its sub-heading
+       as the blue bar, its heading under it, the same as the form. #}
+    {% if sec.bar %}<div class="fmt-bar">{{ sec.bar }}</div>{% endif %}
+    {% if sec.heading %}<h3 style="margin:{{ '4px 0' if sec.bar else '16px 0 4px' }}">{{ fmt_headings[sec.key] }}</h3>{% endif %}
+  {% elif sec.kind == 'table' %}
     {% set _rows = fmt[sec.key] if sec.key in _BUILTIN else fmt.extra[sec.key] %}
     {% set _x = fmt.extra[sec.key] if sec.key in _BUILTIN else [] %}
     {% if _rows %}<h3 style="margin:16px 0 4px">{{ fmt_headings[sec.key] }}</h3>
@@ -86,6 +93,7 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
     {% endfor %}
   </tbody></table>
   {% if sec.comments and sec.comments.enabled and fmt.comments[sec.key] %}<p class="cmt"><b>{{ sec.comments.heading }}:</b> {{ fmt.comments[sec.key] }}</p>{% endif %}{% endif %}
+  {% endif %}
   {% endfor %}
 
   {% set _wo_ns = namespace(heading='Work order') %}
