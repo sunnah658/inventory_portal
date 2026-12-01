@@ -6,6 +6,8 @@ The database is MySQL (see dbapi.py and config.py for the connection
 settings). Tables are created automatically on start (init_db) and older
 databases are upgraded without losing any data.
 """
+import json
+
 import dbapi
 
 from flask import g, has_app_context, has_request_context, request
@@ -1195,6 +1197,34 @@ CREATE TABLE IF NOT EXISTS client_sof_section_comments (
     FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- The SOF Services-page format, as the portal admin sets it up per
+-- service type (build 133): one row per service type, the whole format
+-- definition as JSON — the banner, the SERVICE DETAILS fields, and the
+-- sections in order (tables with their columns, comments sections, the
+-- work order attachment). The form, the SOF PDF and the SOF View all
+-- render from the definition; a service with no definition row uses
+-- the built-in default for its type.
+CREATE TABLE IF NOT EXISTS sof_format_defs (
+    service_type VARCHAR(255) PRIMARY KEY,
+    definition   TEXT NOT NULL,
+    updated_by   INT REFERENCES users(id),
+    updated_at   DATETIME
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The values of the format's added columns and added tables (build
+-- 133): the built-in tables keep their own tables, but a column or a
+-- table the portal admin adds has no fixed column to live in, so its
+-- values live here, one row per cell, in position order.
+CREATE TABLE IF NOT EXISTS client_sof_format_extra (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    sof_id      INT NOT NULL,
+    section_key VARCHAR(255) NOT NULL,
+    position    INT NOT NULL DEFAULT 0,
+    column_key  VARCHAR(255) NOT NULL,
+    value       TEXT,
+    FOREIGN KEY (sof_id) REFERENCES client_services(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- The format's last-mile table (build 123): two rows on the form, one
 -- per location — fiber or radio, protection, dual POP, interface,
 -- media and the custom device.
@@ -1929,6 +1959,102 @@ def _migrate_legacy_equipment(conn):
     conn.execute("ALTER TABLE equipment RENAME TO equipment_old")   # keep it as a safety copy
 
 
+# Build 133: the default SOF Services-page format per service type —
+# the format the portal shipped with, as the portal admin's builder
+# starts from. Internet/Data carries the full format (the locations
+# table, the Internet, GGC and FNA tables, Data Connectivity, Others,
+# one Technical details comment under each table, and the Work order
+# attachment); the other types carry the SERVICE DETAILS fields only,
+# as today — their SOF file carries the service details. A section's
+# `bar` is the blue bar printed above it; a table's `required` means
+# the form refuses a SOF with no row in it; a column's `required`
+# means a row with anything in it needs that column. A dropdown
+# column's `source` says where its options come from: a column of the
+# locations table (`locations.name`, `locations.address`), the
+# departments, the users, or a `fixed` list typed in `options`.
+def _sof_format_def_internet():
+    def _tbl(key, heading, required, columns, bar=None):
+        return {"key": key, "heading": heading, "kind": "table", "bar": bar,
+                "required": required, "columns": columns,
+                "comments": {"heading": "Technical details", "enabled": True},
+                "spans": []}
+
+    def _col(key, heading, ctype, required=False, source=None, options=None):
+        c = {"key": key, "heading": heading, "type": ctype, "required": required}
+        if source:
+            c["source"] = source
+        if options:
+            c["options"] = options
+        return c
+
+    _loc_cols = [_col("name", "LOCATION NAME", "text", True),
+                 _col("address", "ADDRESS", "text"),
+                 _col("coordinates", "COORDINATES", "text")]
+    _svc_cols = [_col("name", "LOCATION NAME", "dropdown", True, "locations.name"),
+                 _col("bandwidth", "BANDWIDTH(Mbps)", "text", True),
+                 _col("remarks", "REMARKS", "text")]
+    _dc_cols = [_col("location_a", "LOCATION A", "dropdown", True, "locations.name"),
+                _col("location_b", "LOCATION B", "dropdown", False, "locations.name"),
+                _col("bandwidth", "BANDWIDTH(Mbps)", "text", True),
+                _col("remarks", "REMARKS", "text")]
+    _oth_cols = [_col("location_name", "LOCATION NAME", "text"),
+                 _col("service", "SERVICE", "text", True),
+                 _col("service_details", "DETAILS", "text"),
+                 _col("remarks", "REMARKS", "text")]
+    return {
+        "banner": "SERVICE DETAILS",
+        "fields": [
+            {"key": "sof_number", "structural": True},
+            {"key": "billing_type"},
+            {"key": "activation_date", "structural": True},
+            {"key": "commercial_impact_date"},
+            {"key": "service_end_date"},
+        ],
+        "sections": [
+            _tbl("locations", "LIST OF LOCATIONS TO BE CONNECTED", True, _loc_cols,
+                 "NETWORK AND RELATED SERVICES"),
+            _tbl("service_locations", "Internet", True, _svc_cols, "SERVICES"),
+            _tbl("ggc", "GGC", False, list(_svc_cols)),
+            _tbl("fna", "FNA", False, list(_svc_cols)),
+            _tbl("data_connectivity", "DATA CONNECTIVITY", False, _dc_cols),
+            _tbl("others", "OTHERS", False, _oth_cols),
+            {"key": "work_order", "heading": "Work order", "kind": "attachment"},
+        ],
+    }
+
+
+def _sof_format_def_fields_only():
+    d = _sof_format_def_internet()
+    d["sections"] = []
+    return d
+
+
+SOF_FORMAT_DEFAULTS = {
+    "Internet/Data": _sof_format_def_internet(),
+    "IPTSP": _sof_format_def_fields_only(),
+    "Mail": _sof_format_def_fields_only(),
+    "Domain Hosting": _sof_format_def_fields_only(),
+    "VAS": _sof_format_def_fields_only(),
+}
+
+
+def _upgrade_sof_format_defs_133(conn):
+    """Build 133: the SOF format definitions. A fresh database gets its
+    tables from SCHEMA and its defaults here; a live database upgrading
+    from build 132 gets the same defaults, so the form, the PDF and the
+    View render exactly as before until the portal admin changes a
+    format. Only seeds when the table is empty — an admin's saved
+    format is never overwritten by an upgrade."""
+    if not _table_exists(conn, "sof_format_defs"):
+        return
+    _n = conn.execute("SELECT COUNT(*) FROM sof_format_defs").fetchone()[0]
+    if _n:
+        return
+    for _t, _d in SOF_FORMAT_DEFAULTS.items():
+        conn.execute("INSERT INTO sof_format_defs(service_type, definition) VALUES (?, ?)",
+                     (_t, json.dumps(_d)))
+
+
 def init_db():
     """Create tables, upgrade old databases and create the first admin."""
     dbapi.ensure_database()   # create the database itself on the very first start
@@ -1964,6 +2090,7 @@ def init_db():
         _upgrade_commercial_vat_128(conn)
         _upgrade_approved_by_130(conn)
         _seed_client_form_fields(conn)
+        _upgrade_sof_format_defs_133(conn)
         _upgrade_sof_type_fields(conn)
         _upgrade_sof_status(conn)
         _upgrade_sof_dates(conn)

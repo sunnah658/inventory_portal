@@ -10,6 +10,7 @@ The PDF font (Noto Sans) covers English and most European letters. Characters it
 contain print as '?' in PDF; Excel keeps every character.
 """
 import io
+import json
 import os
 import re
 from datetime import datetime
@@ -543,8 +544,28 @@ def invoice_pdf(title, subtitle, meta, bill_to, kind, colour, cols, rows, totals
     return buf.getvalue()
 
 
+def _display_heading(heading):
+    """A format heading for the SOF PDF and the SOF View page (build
+    133): the form keeps the headings as the portal admin typed them —
+    the paper sheet's capitals — while the PDF and the View use title
+    case, the way their headings always read. Small words stay
+    lowercase, and a short all-caps word (GGC, FNA) stays as it is. A
+    heading that is not all capitals already — \"Internet\", or one the
+    admin typed in mixed case — is left alone."""
+    _h = (heading or "").strip()
+    if not _h or _h != _h.upper():
+        return _h
+    _words = _h.split()
+    if len(_words) == 1 and len(_h) <= 4:
+        return _h
+    _small = {"of", "to", "be", "and", "the", "a", "an", "in", "on", "for", "by", "with"}
+    return " ".join(w.lower() if (i and w.lower() in _small) else w.capitalize()
+                    for i, w in enumerate(_words))
+
+
 def sof_pdf(client, service, contacts, custom, code, company="",
-            company_address="", qr_url="", fmt=None, commercial=None, approver=None):
+            company_address="", qr_url="", fmt=None, commercial=None, approver=None,
+            fmt_def=None):
     """One Service Order Form per SOF (build 128, approved in
     sof-pdf-preview.jpg): three pages. Page 1 is the client
     information — the client and SOF meta in two columns, the two
@@ -596,8 +617,16 @@ def sof_pdf(client, service, contacts, custom, code, company="",
     def _p(text, style=small):
         return Paragraph(_pdf_text(text), style)
 
-    def _section(header_cells, rows, widths, align_right=(), cell_style=None, head_style=None, pad=4):
-        """A header row (accent) + data rows in one table, zebra rows, grid."""
+    def _section(header_cells, rows, widths, align_right=(), cell_style=None, head_style=None, pad=4,
+                 spans=None):
+        """A header row (accent) + data rows in one table, zebra rows, grid.
+        Build 133: `spans` is a list of (column, start, count) in data-row
+        coordinates — a merged cell from the portal admin's format. A
+        merged cell is drawn like the payment table's (build 132): no
+        full GRID, the lines by hand — the outer box, the verticals, and
+        one horizontal line under each row, the line stopping at a merged
+        column where two rows share it, so the merge stays one clean
+        block. Rows after the first of a run carry an empty cell there."""
         cs = cell_style or small
         hs = head_style or head
         data = [[Paragraph(_pdf_text(c), hs) for c in header_cells]]
@@ -605,13 +634,31 @@ def sof_pdf(client, service, contacts, custom, code, company="",
             data.append([Paragraph(_pdf_text(c), small_r if i in align_right else cs)
                          for i, c in enumerate(r)])
         t = Table(data, colWidths=widths, repeatRows=1)
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), accent),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, light]),
-            ("GRID", (0, 0), (-1, -1), 0.4, border),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), pad), ("RIGHTPADDING", (0, 0), (-1, -1), pad),
-            ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+        _style = [("BACKGROUND", (0, 0), (-1, 0), accent),
+                  ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, light]),
+                  ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                  ("LEFTPADDING", (0, 0), (-1, -1), pad), ("RIGHTPADDING", (0, 0), (-1, -1), pad),
+                  ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]
+        if spans:
+            _style.append(("BOX", (0, 0), (-1, -1), 0.4, border))
+            _style.append(("LINEBELOW", (0, 0), (-1, 0), 0.4, border))
+            for _c in range(1, len(header_cells)):
+                _style.append(("LINEBEFORE", (_c, 0), (_c, -1), 0.4, border))
+            for _i in range(len(rows) - 1):
+                _spanned = sorted({c for (c, s, n) in spans if s <= _i < s + n - 1})
+                if not _spanned:
+                    _style.append(("LINEBELOW", (0, 1 + _i), (-1, 1 + _i), 0.4, border))
+                else:
+                    _prev = 0
+                    for _c in _spanned + [len(header_cells)]:
+                        if _c > _prev:
+                            _style.append(("LINEBELOW", (_prev, 1 + _i), (_c - 1, 1 + _i), 0.4, border))
+                        _prev = _c + 1
+            for (_c, _s, _n) in spans:
+                _style.append(("SPAN", (_c, 1 + _s), (_c, _s + _n)))
+        else:
+            _style.append(("GRID", (0, 0), (-1, -1), 0.4, border))
+        t.setStyle(TableStyle(_style))
         return t
 
     def _meta(label, value, bold=False):
@@ -704,61 +751,85 @@ def sof_pdf(client, service, contacts, custom, code, company="",
         _svc_line += " · " + service["service_type"]
     story.append(Paragraph(_svc_line, page_line))
     fmt = fmt or {}
-    _loc_w = [30, 150, usable - 30 - 150 - 120, 120]
-    if fmt.get("locations"):
-        story.append(Paragraph("List of Locations to be Connected", h3))
-        story.append(_section(["SI", "Location Name", "Address", "Coordinates"],
-                              [[str(i + 1), r.get("name") or "", r.get("address") or "", r.get("coordinates") or ""]
-                               for i, r in enumerate(fmt["locations"])], _loc_w))
-    _fmt_w = [36, 200, 130, usable - 36 - 200 - 130]
+    # Build 133: the tables, their headings, their columns and the
+    # comments come from the service's format definition — the same
+    # definition the form renders. Without one, the default Internet/Data
+    # format, so the tables read exactly as before.
+    from models import SOF_FORMAT_DEFAULTS
+    _defn = fmt_def or SOF_FORMAT_DEFAULTS["Internet/Data"]
     _comments = fmt.get("comments") or {}
-
-    def _comment(key):
-        if _comments.get(key):
-            story.append(Paragraph("Technical details comment: " + _comments[key], comment_s))
-
-    if fmt.get("service_locations"):
-        story.append(Paragraph("Internet", h3))
-        story.append(_section(["SL", "Location Name", "Bandwidth(Mbps)", "Remarks"],
-                              [[str(i + 1), r.get("name") or "", r.get("bandwidth") or "", r.get("remarks") or ""]
-                               for i, r in enumerate(fmt["service_locations"])], _fmt_w))
-        _comment("service_locations")
-    if fmt.get("ggc"):
-        story.append(Paragraph("GGC", h3))
-        story.append(_section(["SL", "Location Name", "Bandwidth(Mbps)", "Remarks"],
-                              [[str(i + 1), r.get("name") or "", r.get("bandwidth") or "", r.get("remarks") or ""]
-                               for i, r in enumerate(fmt["ggc"])], _fmt_w))
-        _comment("ggc")
-    if fmt.get("fna"):
-        story.append(Paragraph("FNA", h3))
-        story.append(_section(["SL", "Location Name", "Bandwidth(Mbps)", "Remarks"],
-                              [[str(i + 1), r.get("name") or "", r.get("bandwidth") or "", r.get("remarks") or ""]
-                               for i, r in enumerate(fmt["fna"])], _fmt_w))
-        _comment("fna")
-    if fmt.get("data_connectivity"):
-        story.append(Paragraph("Data Connectivity", h3))
-        story.append(_section(["SL", "Location A", "Location B", "Bandwidth(Mbps)", "Remarks"],
-                              [[str(i + 1), r.get("location_a") or "", r.get("location_b") or "",
-                                r.get("bandwidth") or "", r.get("remarks") or ""]
-                               for i, r in enumerate(fmt["data_connectivity"])],
-                              [36, 150, 150, 110, usable - 36 - 150 - 150 - 110]))
-        _comment("data_connectivity")
-    if fmt.get("others"):
-        story.append(Paragraph("Others", h3))
-        story.append(_section(["SL", "Location Name", "Service", "Details", "Remarks"],
-                              [[str(i + 1), r.get("location_name") or "", r.get("service") or "",
-                                r.get("service_details") or "", r.get("remarks") or ""]
-                               for i, r in enumerate(fmt["others"])],
-                              [36, 120, 100, usable - 36 - 120 - 100 - 90, 90]))
-        _comment("others")
-    if not any(fmt.get(k) for k in ("locations", "service_locations", "ggc", "fna",
-                                    "data_connectivity", "others")):
+    _extra = fmt.get("extra") or {}
+    _BUILTIN_COLS = {"locations": ("name", "address", "coordinates"),
+                     "service_locations": ("name", "bandwidth", "remarks"),
+                     "ggc": ("name", "bandwidth", "remarks"),
+                     "fna": ("name", "bandwidth", "remarks"),
+                     "data_connectivity": ("location_a", "location_b", "bandwidth", "remarks"),
+                     "others": ("location_name", "service", "service_details", "remarks")}
+    _BUILTIN_W = {"locations": [30, 150, usable - 30 - 150 - 120, 120],
+                  "service_locations": [36, 200, 130, usable - 36 - 200 - 130],
+                  "ggc": [36, 200, 130, usable - 36 - 200 - 130],
+                  "fna": [36, 200, 130, usable - 36 - 200 - 130],
+                  "data_connectivity": [36, 150, 150, 110, usable - 36 - 150 - 150 - 110],
+                  "others": [36, 120, 100, usable - 36 - 120 - 100 - 90, 90]}
+    _rendered_any = False
+    for _sec in _defn.get("sections") or []:
+        if _sec.get("kind") != "table":
+            continue
+        _key = _sec["key"]
+        _builtin = _key in _BUILTIN_COLS
+        _rows = (fmt.get(_key) or []) if _builtin else (_extra.get(_key) or [])
+        _xrows = (_extra.get(_key) or []) if _builtin else []
+        if not _rows:
+            continue
+        _rendered_any = True
+        story.append(Paragraph(_display_heading(_sec.get("heading") or _key), h3))
+        _header = ["SI" if _key == "locations" else "SL"] + [c.get("heading") or c.get("key") or ""
+                                                             for c in _sec.get("columns") or []]
+        _widths = _BUILTIN_W.get(_key)
+        if _widths is None:
+            _n = max(len(_sec.get("columns") or []), 1)
+            _widths = [36] + [(usable - 36) / _n] * _n
+        _data = []
+        for _j, _r in enumerate(_rows):
+            _x = _xrows[_j] if _j < len(_xrows) else {}
+            _vals = [str(_j + 1)]
+            for _col in _sec.get("columns") or []:
+                _ck = _col.get("key")
+                _v = (_r.get(_ck) or "") if (_builtin and _ck in _BUILTIN_COLS[_key]) else (_x.get(_ck) or "")
+                if _col.get("type") == "attachment" and _v:
+                    try:
+                        _fv = json.loads(_v)
+                        _v = _fv.get("original") or _v
+                    except Exception:
+                        pass
+                _vals.append(_v)
+            _data.append(_vals)
+        _spans = []
+        _col_keys = [c.get("key") for c in _sec.get("columns") or []]
+        for _sp in _sec.get("spans") or []:
+            if _sp.get("column") not in _col_keys:
+                continue
+            _ci = _col_keys.index(_sp["column"]) + 1
+            _st, _n = int(_sp.get("start") or 0), int(_sp.get("count") or 0)
+            if _n > 1 and 0 <= _st and _st + _n <= len(_rows):
+                _spans.append((_ci, _st, _n))
+                for _j in range(_st + 1, _st + _n):
+                    _data[_j][_ci] = ""
+        story.append(_section(_header, _data, _widths, spans=_spans or None))
+        if _sec.get("comments") and _sec["comments"].get("enabled") and _comments.get(_key):
+            story.append(Paragraph((_sec["comments"].get("heading") or "Technical details")
+                                   + " comment: " + _comments[_key], comment_s))
+    if not _rendered_any:
         # A service type with no format (IPTSP, Mail, Domain Hosting):
         # the SOF file carries the service details.
         story.append(Paragraph("Service: " + (service.get("service") or service.get("service_type") or "—"), small))
     story.append(Spacer(1, 10))
+    _wo_heading = "Work order"
+    for _sec in _defn.get("sections") or []:
+        if _sec.get("kind") == "attachment":
+            _wo_heading = _sec.get("heading") or "Work order"
     if service.get("work_order_file"):
-        story.append(Paragraph("Work order", h3))
+        story.append(Paragraph(_display_heading(_wo_heading), h3))
         story.append(Paragraph("Work order file - " + service["work_order_file"], small))
 
     # ---- page 3: commercial details ----

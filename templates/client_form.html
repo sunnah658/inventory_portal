@@ -80,7 +80,9 @@
           </div>
           {% endif %}
           <div data-svc-body{% if not r.service_type %} hidden{% endif %}>
-            {{ sof_body(loop.index0, r, fmap, am_mode, services_blank) }}
+            {% set _fd = fmt_defs.get(r.service_type) if fmt_defs else none %}
+            {% if not _fd and (not r.service_type or r.service_type|lower in ('internet', 'internet/data')) %}{% set _fd = fmt_defs['Internet/Data'] if fmt_defs else none %}{% endif %}
+            {{ sof_body(loop.index0, r, fmap, am_mode, services_blank, fmt_def=_fd, fmt_types=fmt_types) }}
             <div class="fm">
               {% for fld in fields[2] %}{% if not fld.is_default %}{{ cfield(fld, 'cf2_' ~ fld.id, r.custom.get(fld.id, '')) }}{% endif %}{% endfor %}
             </div>
@@ -124,7 +126,7 @@
       </select></div>
   </div>
   <div data-svc-body hidden>
-    {{ sof_body('__IDX__', blank_service, fmap, am_mode, services_blank) }}
+    {{ sof_body('__IDX__', blank_service, fmap, am_mode, services_blank, fmt_def=fmt_defs['Internet/Data'], fmt_types=fmt_types) }}
     <div class="fm">
       {% for fld in fields[2] %}{% if not fld.is_default %}{{ cfield(fld, 'cf2_' ~ fld.id, '') }}{% endif %}{% endfor %}
     </div>
@@ -134,6 +136,12 @@
   {{ commercial_body('__IDX__', blank_service) }}
 </div></template>
 {% endif %}
+{# Build 133: one format template per service type that has tables, so
+   picking another type on a blank service swaps its format tables in
+   — the blank service starts with the Internet/Data tables. #}
+{% for _t in fmt_types %}{% if _t != 'Internet/Data' %}
+<template id="fmtTpl-{{ _t|replace('/', '-') }}">{% set _bs = dict(blank_service) %}{% set _ = _bs.update({'service_type': _t}) %}{{ sof_body('__IDX__', _bs, fmap, am_mode, services_blank, fmt_def=fmt_defs[_t], fmt_types=fmt_types) }}</template>
+{% endif %}{% endfor %}
 <script>
 (function(){
   var form=document.getElementById('clientForm'), max={{ max_rows }};
@@ -147,24 +155,50 @@
   }
   document.querySelectorAll('[data-go]').forEach(function(b){b.addEventListener('click',function(){show(b.getAttribute('data-go'));});});
   // Build 123: the contacts and each service's SOF row appear once a
-  // Service Type is picked; the format appears only for Internet/Data
-  // (a legacy "Internet" SOF too).
-  function isFmtType(v){return v==='Internet/Data'||v==='Internet';}
+  // Service Type is picked; the format appears only for a type with
+  // format tables (a legacy "Internet" SOF too). Build 133: the types
+  // with tables come from the portal admin's format definitions, and
+  // a blank service starts with the Internet/Data tables — picking a
+  // type with its own tables swaps them in from its template.
+  var FMT_TYPES = {{ fmt_types|tojson }};
+  function isFmtType(v){return v==='Internet'||FMT_TYPES.indexOf(v)!==-1;}
   function syncSvc(){
     var anyType=false;
-    document.querySelectorAll('[data-svc]').forEach(function(sec){
+    document.querySelectorAll('[data-svc]').forEach(function(sec, idx){
       var sel=sec.querySelector('[data-svc-type]');
       var has=!!(sel&&sel.value);
       if(has)anyType=true;
       var body=sec.querySelector('[data-svc-body]');
       if(body)body.hidden=!has;
       var fmt=sec.querySelector('[data-svc-fmt]');
-      if(fmt)fmt.hidden=!(sel&&isFmtType(sel.value));
+      if(fmt){
+        var picked=sel?sel.value:'';
+        var norm=picked==='Internet'?'Internet/Data':picked;
+        if(isFmtType(picked)&&fmt.getAttribute('data-fmt-type')!==norm){
+          var tpl=document.getElementById('fmtTpl-'+norm.replace(/\//g,'-'));
+          if(tpl){
+            var tmp=document.createElement('div');
+            tmp.innerHTML=tpl.innerHTML.replace(/__IDX__/g,String(idx));
+            var fresh=tmp.querySelector('[data-svc-fmt]');
+            if(fresh){ fmt.parentNode.replaceChild(fresh, fmt); fmt=fresh; }
+          }
+        }
+        fmt.hidden=!(sel&&isFmtType(sel.value));
+      }
     });
     var cw=document.getElementById('contactsWrap');
     if(cw)cw.hidden=!anyType;
     syncContactsMode();
+    syncSvcNames();
+    // Build 133: the payment rows follow a format swap — but only
+    // once this script has run to the end, so the word helpers are
+    // assigned (build 130: a rebuild before that throws inside
+    // numWords). Before then, page 3 builds them on first show.
+    if(_payReady)buildPaymentRows();
   }
+  // Build 133: set at the end of this script, once every helper above
+  // is assigned.
+  var _payReady=false;
   // Build 130: on Add services (a blank form for one new SOF) the
   // contacts belong to the service being added. Picking a service the
   // client already has shows the client's contacts as today, read-only;
@@ -217,6 +251,11 @@
         var v=inp.value.trim();
         if(v&&names.indexOf(v)===-1)names.push(v);
       });
+      var addrs=[];
+      sec.querySelectorAll('input[name^="fmt_loc_address_"]').forEach(function(inp){
+        var v=inp.value.trim();
+        if(v&&addrs.indexOf(v)===-1)addrs.push(v);
+      });
       sec.querySelectorAll('select[data-svc-name],select[data-dc-loc],select[data-ggc-name],select[data-fna-name]').forEach(function(sel){
         var cur=sel.value;
         sel.innerHTML='';
@@ -226,6 +265,22 @@
           var o=document.createElement('option'); o.value=n; o.textContent=n; sel.appendChild(o);
         });
         if(cur&&names.indexOf(cur)===-1){
+          var o=document.createElement('option'); o.value=cur; o.textContent=cur; sel.appendChild(o);
+        }
+        sel.value=cur;
+      });
+      // Build 133: an added column fed from the locations lists the
+      // names — or the addresses, when that is its source.
+      sec.querySelectorAll('select[data-loc-src]').forEach(function(sel){
+        var vals=sel.getAttribute('data-loc-src')==='locations.address'?addrs:names;
+        var cur=sel.value;
+        sel.innerHTML='';
+        var blank=document.createElement('option'); blank.value=''; blank.textContent='Pick a location…';
+        sel.appendChild(blank);
+        vals.forEach(function(n){
+          var o=document.createElement('option'); o.value=n; o.textContent=n; sel.appendChild(o);
+        });
+        if(cur&&vals.indexOf(cur)===-1){
           var o=document.createElement('option'); o.value=cur; o.textContent=cur; sel.appendChild(o);
         }
         sel.value=cur;
@@ -240,16 +295,19 @@
   // kind of dropdown it was, so a cloned row can get a fresh one back.
   // Build 127: the GGC and FNA dropdowns freeze the same way.
   function freezeRow(row){
-    row.querySelectorAll('select[data-svc-name],select[data-dc-loc],select[data-ggc-name],select[data-fna-name]').forEach(function(sel){
+    row.querySelectorAll('select[data-svc-name],select[data-dc-loc],select[data-ggc-name],select[data-fna-name],select[data-loc-src]').forEach(function(sel){
       var v=sel.value;
       if(!v)return;
       var td=sel.parentNode;
       var span=document.createElement('span');
       span.className='fmt-static';
       span.textContent=v;
-      span.setAttribute('data-frozen', sel.hasAttribute('data-svc-name')?'svc-name'
+      var kind=sel.hasAttribute('data-svc-name')?'svc-name'
         : sel.hasAttribute('data-dc-loc')?'dc-loc'
-        : sel.hasAttribute('data-ggc-name')?'ggc-name':'fna-name');
+        : sel.hasAttribute('data-ggc-name')?'ggc-name'
+        : sel.hasAttribute('data-loc-src')?'loc-src':'fna-name';
+      span.setAttribute('data-frozen', kind);
+      if(kind==='loc-src')span.setAttribute('data-frozen-src', sel.getAttribute('data-loc-src')||'locations.name');
       var hid=document.createElement('input');
       hid.type='hidden'; hid.name=sel.name; hid.value=v;
       td.innerHTML='';
@@ -268,6 +326,7 @@
       if(kind==='svc-name')sel.setAttribute('data-svc-name','');
       else if(kind==='dc-loc')sel.setAttribute('data-dc-loc','');
       else if(kind==='ggc-name')sel.setAttribute('data-ggc-name','');
+      else if(kind==='loc-src')sel.setAttribute('data-loc-src', span.getAttribute('data-frozen-src')||'locations.name');
       else sel.setAttribute('data-fna-name','');
       td.innerHTML='';
       td.appendChild(sel);
@@ -334,13 +393,19 @@
   }
   function desiredPayRows(svc){
     var rows=[];
+    // Build 133: the payment Service labels come from the format
+    // definition (the headings of the Internet, GGC, FNA and Data
+    // Connectivity tables as the portal admin set them).
+    var labels={service_locations:'Internet', ggc:'GGC', fna:'FNA', data_connectivity:'Data Connectivity'};
+    var fmtDiv=svc.querySelector('[data-svc-fmt]');
+    if(fmtDiv){ try{ var l=JSON.parse(fmtDiv.getAttribute('data-pay-labels')||'{}'); for(var k in l)labels[k]=l[k]; }catch(e){} }
     var svcNames=fieldVals(svc,'fmt_svc_name_');
     var svcBws=fieldVals(svc,'fmt_svc_bandwidth_');
     for(var j=0;j<Math.max(svcNames.length,svcBws.length);j++){
       var nm=svcNames[j]||'', bw=svcBws[j]||'';
-      if(nm&&bw)rows.push({service:'Internet', location:nm, quantity:bw});
+      if(nm&&bw)rows.push({service:labels.service_locations, location:nm, quantity:bw});
     }
-    [['GGC','fmt_ggc_name_','fmt_ggc_bandwidth_'],['FNA','fmt_fna_name_','fmt_fna_bandwidth_']].forEach(function(cfg){
+    [[labels.ggc,'fmt_ggc_name_','fmt_ggc_bandwidth_'],[labels.fna,'fmt_fna_name_','fmt_fna_bandwidth_']].forEach(function(cfg){
       var nms=fieldVals(svc,cfg[1]), bws=fieldVals(svc,cfg[2]);
       for(var j=0;j<Math.max(nms.length,bws.length);j++){
         var nm=nms[j]||'', bw=bws[j]||'';
@@ -352,7 +417,7 @@
     var dcBw=fieldVals(svc,'fmt_dc_bandwidth_');
     for(var k=0;k<Math.max(dcA.length,dcB.length,dcBw.length);k++){
       var a=dcA[k]||'', b=dcB[k]||'', bw2=dcBw[k]||'';
-      if(a&&bw2)rows.push({service:'Data Connectivity', location:b?(a+' - '+b):a, quantity:bw2});
+      if(a&&bw2)rows.push({service:labels.data_connectivity, location:b?(a+' - '+b):a, quantity:bw2});
     }
     return rows;
   }
@@ -662,6 +727,7 @@
   // show the page of the first field that fails the browser's own check
   form.addEventListener('invalid',function(e){var s=e.target.closest('.step'); if(s)show(s.getAttribute('data-step'));},true);
   {% if errors %}show(1);{% endif %}
+  _payReady=true;
 })();
 </script>
 {{ contacts_script() }}

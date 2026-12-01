@@ -10,6 +10,7 @@
     {% if can_manage_tab_sharing %}<a class="b" href="{{ url_for('ddb.special_tab_permissions', key='clients') }}">Permission</a>{% endif %}
     {% if can_create %}<a class="b p" href="{{ url_for('clients.new') }}">+ New client</a>{% endif %}
     {% if can_form_setup %}<a class="b" href="{{ url_for('clients.form_setup') }}">Form setup</a>{% endif %}
+    {% if can_setup %}<a class="b" href="{{ url_for('clients.sof_format') }}">Format</a>{% endif %}
     {% if can_setup %}<a class="b" href="{{ url_for('clients.setup') }}">Setup</a>{% endif %}
     <button class="b" type="button" onclick="window.print()">Print</button>
   </div>

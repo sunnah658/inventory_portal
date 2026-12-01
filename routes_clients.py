@@ -37,9 +37,11 @@ Uses: core.py, models.py, routes_deptdb.py (file saving), utils.py
 Templates: deptdb_clients, client_form, client_detail, client_setup, client_form_setup, sof_code.
 """
 import calendar
+import copy
 import json
 import os
 import re
+import secrets
 from datetime import datetime
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, send_file, url_for
@@ -47,9 +49,10 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 import config
 import exports
 import routes_deptdb
+import scanner
 from auth import _user_signature_path, login_required
 from core import ddb_is_tab_admin, ddb_shared_tabs, ddb_tabs, dept_member_ids, external_url, new_random_code_text, next_client_serial, notify
-from models import get_db, log, setting_get, setting_set
+from models import SOF_FORMAT_DEFAULTS, get_db, log, setting_get, setting_set
 from utils import is_portal_admin, like_pattern, page_info
 
 bp = Blueprint("clients", __name__, url_prefix="/clients")
@@ -1103,6 +1106,134 @@ SERVICE_TYPES = ("Internet/Data", "IPTSP", "Mail", "Domain Hosting", "VAS")
 FORMAT_TYPES = ("Internet/Data", "Internet")
 
 
+# Build 133: the SOF Services-page format, as the portal admin sets it
+# up per service type (the Format button on the Client onboarding tab).
+# A definition is the banner, the SERVICE DETAILS fields, and the
+# sections in order — tables with their columns, comments sections,
+# the work order attachment. The form, the SOF PDF and the SOF View
+# all render from it. The built-in tables keep their own storage
+# tables; a column or a table the admin adds stores its values in
+# client_sof_format_extra, one row per cell.
+FMT_COLUMN_TYPES = [("text", "Text"), ("longtext", "Long text"), ("number", "Number"),
+                    ("date", "Date"), ("dropdown", "Dropdown"), ("yesno", "Yes-No"),
+                    ("attachment", "Attachment")]
+FMT_DROPDOWN_SOURCES = [("locations.name", "Locations table · Name"),
+                        ("locations.address", "Locations table · Address"),
+                        ("departments", "Departments"),
+                        ("users", "Users"),
+                        ("fixed", "Fixed list — typed options")]
+FMT_BUILTIN_TABLES = {
+    "locations": ("client_sof_locations", ("name", "address", "coordinates")),
+    "service_locations": ("client_sof_service_locations", ("name", "bandwidth", "remarks")),
+    "ggc": ("client_sof_ggc", ("name", "bandwidth", "remarks")),
+    "fna": ("client_sof_fna", ("name", "bandwidth", "remarks")),
+    "data_connectivity": ("client_sof_data_connectivity",
+                          ("location_a", "location_b", "bandwidth", "remarks")),
+    "others": ("client_sof_others", ("location_name", "service", "service_details", "remarks")),
+}
+FMT_BUILTIN_COLUMNS = {k: set(v[1]) for k, v in FMT_BUILTIN_TABLES.items()}
+# The SERVICE DETAILS fields the admin can hide (build 133): the SOF
+# number and the activation date are structural — they stay on the
+# form, the way they stay on the Form setup page.
+FMT_STRUCTURAL_FIELDS = ("sof_number", "activation_date")
+FMT_FIELD_LABELS = {"sof_number": "SOF number", "billing_type": "Billing Mode",
+                    "activation_date": "Activation date",
+                    "commercial_impact_date": "Commercial impact date",
+                    "service_end_date": "Service end date"}
+
+
+def _sof_format_def_norm(defn):
+    """A stored definition with every key the renderer reads filled in,
+    so a definition saved by an older build — or edited by hand — can
+    never break the form, the PDF or the View."""
+    d = json.loads(json.dumps(defn or {}))
+    d.setdefault("banner", "SERVICE DETAILS")
+    if not isinstance(d.get("fields"), list):
+        d["fields"] = [{"key": k} for k in
+                       ("sof_number", "billing_type", "activation_date",
+                        "commercial_impact_date", "service_end_date")]
+    if not isinstance(d.get("sections"), list):
+        d["sections"] = []
+    for s in d["sections"]:
+        s.setdefault("kind", "table")
+        s.setdefault("heading", "")
+        s.setdefault("bar", "")
+        if s["kind"] == "table":
+            s.setdefault("required", False)
+            if not isinstance(s.get("columns"), list):
+                s["columns"] = []
+            for c in s["columns"]:
+                c.setdefault("key", "")
+                c.setdefault("heading", "")
+                c.setdefault("type", "text")
+                c.setdefault("required", False)
+                if c["type"] == "dropdown":
+                    c.setdefault("source", "fixed")
+                    c.setdefault("options", [])
+            s.setdefault("comments", {"heading": "Technical details", "enabled": True})
+            if not isinstance(s.get("comments"), dict):
+                s["comments"] = {"heading": "Technical details", "enabled": True}
+            s["comments"].setdefault("heading", "Technical details")
+            s["comments"].setdefault("enabled", True)
+            if not isinstance(s.get("spans"), list):
+                s["spans"] = []
+    return d
+
+
+def _sof_format_def(db, service_type):
+    """The format definition for one service type — the stored
+    definition when the portal admin saved one, else the built-in
+    default for that type. A legacy 'Internet' SOF uses the
+    Internet/Data definition, the way the format itself does."""
+    t = "Internet/Data" if (service_type or "") in ("Internet/Data", "Internet") else (service_type or "")
+    row = None
+    try:
+        row = db.execute("SELECT definition FROM sof_format_defs WHERE service_type=?", (t,)).fetchone()
+    except Exception:
+        row = None
+    if row and row["definition"]:
+        try:
+            d = json.loads(row["definition"])
+            if isinstance(d, dict) and "sections" in d:
+                return _sof_format_def_norm(d)
+        except ValueError:
+            pass
+    d = SOF_FORMAT_DEFAULTS.get(t)
+    if d is None:
+        d = SOF_FORMAT_DEFAULTS["IPTSP"]
+    return _sof_format_def_norm(d)
+
+
+def _sof_format_defs(db):
+    """The definitions for every service type, for the form — one
+    database read per type, so the page renders each service section
+    from its own definition."""
+    return {t: _sof_format_def(db, t) for t in SERVICE_TYPES}
+
+
+def _sof_format_def_has_tables(defn):
+    return any((s.get("kind") == "table") for s in (defn or {}).get("sections") or [])
+
+
+def _sof_format_types_with_tables(db):
+    """The service types whose format carries tables — the form shows
+    the format block only for these, the way it showed it only for
+    Internet/Data before the builder."""
+    return [t for t in SERVICE_TYPES if _sof_format_def_has_tables(_sof_format_def(db, t))]
+
+
+def _save_sof_format_def(db, service_type, definition, user_id):
+    """Store one service type's definition (build 133): upsert, so a
+    second save replaces the first, and log who changed it."""
+    db.execute("INSERT INTO sof_format_defs(service_type, definition, updated_by, updated_at) "
+               "VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE definition=VALUES(definition), "
+               "updated_by=VALUES(updated_by), updated_at=VALUES(updated_at)",
+               (service_type, json.dumps(definition), user_id,
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    db.commit()
+    log(db, "sof_format_def_save", f"{service_type} format saved")
+
+
 def _blank_format():
     """The Internet SOF format, empty (build 123, build 124, build 125):
     the two Add tables (locations, service locations), the GGC and FNA
@@ -1123,6 +1254,8 @@ def _blank_format():
             "ggc": [], "fna": [],
             "data_connectivity": [],
             "others": [],
+            "extra": {},
+            "extra_files": {},
             "comments": {"locations": "", "service_locations": "", "ggc": "",
                          "fna": "", "data_connectivity": "", "others": ""},
             "bgp_peering": "", "as_number": "", "route_type": "", "prefix": "",
@@ -1151,6 +1284,11 @@ def _format_has_data(fmt):
     for _key in ("ggc", "fna"):
         for _row in (fmt.get(_key) or []):
             if _row.get("name") or _row.get("bandwidth") or _row.get("remarks"):
+                return True
+    # Build 133: the values of an added column or an added table.
+    for _rows in (fmt.get("extra") or {}).values():
+        for _row in _rows:
+            if any(_row.values()):
                 return True
     return False
 
@@ -1210,16 +1348,31 @@ def _format_norm(fmt):
     must not read as a change."""
     f = dict(fmt or {})
     f["last_mile"] = []
+    f.pop("extra_files", None)
     for _k in _LEGACY_KEYS:
         f.pop(_k, None)
     return f
 
 
-def _format_from_db(db, sof_id):
+def _format_from_db(db, sof_id, definition=None):
     """The stored Internet format of one SOF (build 123): the scalar
     answers, the two Add tables in position order, and the last-mile
-    rows. A SOF with no format row returns the blank format."""
+    rows. A SOF with no format row returns the blank format. Build
+    133: the comments of every table in the service's definition, and
+    the values of the added columns and added tables — the extra lists
+    sit at the same positions as the rows they belong to, so the form
+    renders each row's extra cells beside its built-in ones. With no
+    definition passed, the SOF's own service type picks it."""
     fmt = _blank_format()
+    if definition is None:
+        _stype = db.execute("SELECT service_type FROM client_services WHERE id=?",
+                            (sof_id,)).fetchone()
+        definition = _sof_format_def(db, _stype["service_type"]) if _stype else None
+    defn = _sof_format_def_norm(definition) if definition is not None \
+        else _sof_format_def_norm(SOF_FORMAT_DEFAULTS["Internet/Data"])
+    for _s in defn["sections"]:
+        if _s["kind"] == "table":
+            fmt["comments"].setdefault(_s["key"], "")
     row = db.execute("SELECT * FROM client_sof_format WHERE sof_id=?", (sof_id,)).fetchone()
     if row is None:
         return fmt
@@ -1268,6 +1421,37 @@ def _format_from_db(db, sof_id):
                          (sof_id,)).fetchall():
         if _r["section_key"] in fmt["comments"]:
             fmt["comments"][_r["section_key"]] = _r["comment"] or ""
+    # Build 133: the added columns and added tables, one row per cell.
+    _extra = {}
+    for _r in db.execute("SELECT * FROM client_sof_format_extra WHERE sof_id=? "
+                         "ORDER BY section_key, position, id", (sof_id,)).fetchall():
+        _rows = _extra.setdefault(_r["section_key"], [])
+        while len(_rows) <= _r["position"]:
+            _rows.append({})
+        _rows[_r["position"]][_r["column_key"]] = _r["value"] or ""
+    for _key in ("locations", "service_locations", "ggc", "fna", "data_connectivity", "others"):
+        _n = len(fmt.get(_key) or [])
+        _rows = _extra.get(_key) or []
+        while len(_rows) < _n:
+            _rows.append({})
+        if _rows:
+            _extra[_key] = _rows
+    fmt["extra"] = _extra
+    # Build 133: the original names of files uploaded into added
+    # attachment columns, for the form — the stored value itself stays
+    # the raw file JSON, and the keep input posts it back.
+    _files = {}
+    for _s in defn["sections"]:
+        if _s["kind"] != "table":
+            continue
+        for _c in _s["columns"]:
+            if _c["type"] != "attachment":
+                continue
+            for _j, _r in enumerate(_extra.get(_s["key"], [])):
+                _info = _file_info(_r.get(_c["key"]))
+                if _info:
+                    _files.setdefault(_s["key"], {}).setdefault(_j, {})[_c["key"]] = _info["original"]
+    fmt["extra_files"] = _files
     _lm = [dict(name=r["name"] or "", fiber=r["fiber"] or 0, radio=r["radio"] or 0,
                 protection=r["protection"] or 0, dual_pop=r["dual_pop"] or 0,
                 interface=r["interface"] or "", media=r["media"] or "",
@@ -1291,7 +1475,10 @@ def _write_format(db, sof_id, fmt):
     Offnet Support sections are off the form, so nothing new is read
     for them — but the answers already stored for them travel in the
     format dict (see _read_form) and are written back here, so a
-    re-save that rebuilds the SOF never wipes them."""
+    re-save that rebuilds the SOF never wipes them. Build 133: the
+    added columns and added tables go into client_sof_format_extra,
+    one row per cell, at the same positions as the rows they belong
+    to."""
     db.execute("DELETE FROM client_sof_format WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_locations WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_service_locations WHERE sof_id=?", (sof_id,))
@@ -1301,6 +1488,7 @@ def _write_format(db, sof_id, fmt):
     db.execute("DELETE FROM client_sof_data_connectivity WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_others WHERE sof_id=?", (sof_id,))
     db.execute("DELETE FROM client_sof_section_comments WHERE sof_id=?", (sof_id,))
+    db.execute("DELETE FROM client_sof_format_extra WHERE sof_id=?", (sof_id,))
     if not _format_has_data(fmt) and not _format_legacy_has_data(fmt):
         return
     _legacy = {k: (fmt.get(k) or "") for k in _LEGACY_KEYS}
@@ -1375,6 +1563,13 @@ def _write_format(db, sof_id, fmt):
         if _comment:
             db.execute("INSERT INTO client_sof_section_comments(sof_id,section_key,comment) "
                        "VALUES (?,?,?)", (sof_id, _key, _comment))
+    # Build 133: the added columns and added tables, one row per cell.
+    for _sec_key, _rows in (fmt.get("extra") or {}).items():
+        for _pos, _row in enumerate(_rows):
+            for _col_key, _val in (_row or {}).items():
+                if _val:
+                    db.execute("INSERT INTO client_sof_format_extra(sof_id,section_key,position,column_key,value) "
+                               "VALUES (?,?,?,?,?)", (sof_id, _sec_key, _pos, _col_key, _val))
 
 
 # ---------------------------------------------------------------- Commercial Details (build 126)
@@ -1862,21 +2057,61 @@ def _apply_client(db, cid, cl):
                 cl.get("am_email") or None, cid))
 
 
-def _read_sof_format(f, i, errors):
-    """Read one service's Internet format from the posted form (build 123).
+def _save_format_attachment(file_storage):
+    """Save one attachment cell's file (build 133): the same checks as
+    the record attachments — an allowed type, a clean scan, a random
+    stored name — under uploads/sof_format_attachments/. Returns the
+    stored file's JSON, or (None, error)."""
+    if not file_storage or not file_storage.filename:
+        return None, None
+    original = file_storage.filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:200]
+    ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+    if ext not in config.ALLOWED_EXTENSIONS:
+        return None, f"File type '.{ext}' is not allowed for attachments."
+    if scanner.enabled():
+        verdict, detail = scanner.scan_stream(file_storage.stream)
+        try:
+            file_storage.stream.seek(0)
+        except Exception:
+            pass
+        if verdict != "clean":
+            return None, f"'{original}' could not be scanned, so it was not uploaded. Tell the admin ({detail})."
+    folder = os.path.join(config.UPLOAD_DIR, "sof_format_attachments")
+    os.makedirs(folder, exist_ok=True)
+    stored = secrets.token_hex(10) + "." + ext
+    file_storage.save(os.path.join(folder, stored))
+    if os.path.getsize(os.path.join(folder, stored)) > config.MAX_UPLOAD_MB * 1024 * 1024:
+        os.remove(os.path.join(folder, stored))
+        return None, f"'{original}' is too large (max {config.MAX_UPLOAD_MB} MB)."
+    return json.dumps({"stored": stored, "original": original}), None
+
+
+def _read_sof_format(f, i, errors, definition=None, files=None):
+    """Read one service's format from the posted form (build 123).
     `i` is the service's index — the format fields are named fmt_*_<i>.
     The two Add tables are parallel lists, one row per entry. A row with
     nothing in it is the blank row and is ignored; a row with some fields
-    filled must have its name. The format needs at least one location
-    and one service location — a SOF with no location to connect and no
-    service to deliver is not a service. Build 126: the GGC and FNA
-    names are picked from a dropdown, an Others row has a Location
-    Name, and the Technical Details, Last Mile and Offnet Support
-    sections are off the form — nothing is read for them, and the
-    stored answers stay in the database. Build 127: the GGC and FNA
-    tables are multi-row, so their rows are read as parallel lists
-    like the service locations. Returns the format dict."""
+    filled must have its required columns. Build 133: the tables and
+    columns come from the service's format definition, not from fixed
+    code — a table the portal admin deleted is not read, a table marked
+    required needs at least one row, and a column or a table the admin
+    added is read generically into fmt["extra"], one row per posted
+    entry, its cells named fmt_x_<section>_<column>_<i>. The built-in
+    tables keep their own reading and their own error words, so a SOF
+    saved under the default format reads exactly as before. Returns
+    the format dict."""
     fmt = _blank_format()
+    defn = _sof_format_def_norm(definition) if definition is not None \
+        else _sof_format_def_norm(SOF_FORMAT_DEFAULTS["Internet/Data"])
+
+    def _sec(key):
+        return next((s for s in defn["sections"] if s["key"] == key and s["kind"] == "table"), None)
+
+    def _col_req(sec, colkey, default=True):
+        if not sec:
+            return default
+        _c = next((c for c in sec["columns"] if c["key"] == colkey), None)
+        return bool(_c["required"]) if _c else default
 
     def _lst(name):
         return f.getlist(f"fmt_{name}_{i}")
@@ -1887,39 +2122,87 @@ def _read_sof_format(f, i, errors):
     def _txt(name):
         return _one(name)[:2000]
 
-    _names = _lst("loc_name")
-    _addrs = _lst("loc_address")
-    _coords = _lst("loc_coords")
-    for j in range(max(len(_names), len(_addrs), len(_coords))):
-        _nm = _clean(_pick(_names, j))
-        _ad = (_pick(_addrs, j) or "").strip()[:2000]
-        _co = _clean(_pick(_coords, j))
-        if not any((_nm, _ad, _co)):
-            continue
-        if not _nm:
-            errors.append("Page 2: a location to be connected needs its name.")
-            continue
-        fmt["locations"].append({"name": _nm, "address": _ad, "coordinates": _co})
-    _snames = _lst("svc_name")
-    _bws = _lst("svc_bandwidth")
-    _sremarks = _lst("svc_remarks")
-    for j in range(max(len(_snames), len(_bws), len(_sremarks))):
-        _nm = _clean(_pick(_snames, j))
-        _bw = _clean(_pick(_bws, j))
-        _rm = (_pick(_sremarks, j) or "").strip()[:2000]
-        if not any((_nm, _bw, _rm)):
-            continue
-        if not _nm:
-            errors.append("Page 2: a service location needs its name.")
-            continue
-        if not _bw:
-            errors.append(f"Page 2: service location {_nm} needs its bandwidth.")
-            continue
-        fmt["service_locations"].append({"name": _nm, "bandwidth": _bw, "remarks": _rm})
-    if not fmt["locations"]:
-        errors.append("Page 2: add at least one location to be connected.")
-    if not fmt["service_locations"]:
-        errors.append("Page 2: add at least one service location.")
+    def _nrows(sec, *lists):
+        _n = max([len(x) for x in lists] or [0])
+        if sec:
+            for _c in sec["columns"]:
+                if _c["key"] in FMT_BUILTIN_COLUMNS.get(sec["key"], set()):
+                    continue
+                _name = f"fmt_x_{sec['key']}_{_c['key']}_{i}"
+                _n = max(_n, len(f.getlist(_name)))
+                if files:
+                    _n = max(_n, len(files.getlist(_name)))
+        return _n
+
+    def _extra_cell(sec, col, j):
+        """One added column's cell at posted row j — text from the form,
+        a file saved for an attachment column (the stored file's JSON
+        when nothing new was picked)."""
+        _name = f"fmt_x_{sec['key']}_{col['key']}_{i}"
+        if col["type"] == "attachment":
+            _fl = (files.getlist(_name) if files else [])
+            _up = _fl[j] if j < len(_fl) else None
+            if _up is not None and _up.filename:
+                _saved, _err = _save_format_attachment(_up)
+                if _err:
+                    errors.append(_err)
+                    return ""
+                return _saved or ""
+            _keeps = f.getlist(_name + "_keep")
+            return (_keeps[j] if j < len(_keeps) else "") or ""
+        _v = _pick(f.getlist(_name), j) or ""
+        if col["type"] == "longtext":
+            return _v.strip()[:2000]
+        return _clean(_v)
+
+    def _extra_row(sec, j):
+        if not sec:
+            return {}
+        return {c["key"]: _extra_cell(sec, c, j)
+                for c in sec["columns"]
+                if c["key"] not in FMT_BUILTIN_COLUMNS.get(sec["key"], set())}
+
+    _sec_loc = _sec("locations")
+    if _sec_loc:
+        _names = _lst("loc_name")
+        _addrs = _lst("loc_address")
+        _coords = _lst("loc_coords")
+        for j in range(_nrows(_sec_loc, _names, _addrs, _coords)):
+            _nm = _clean(_pick(_names, j))
+            _ad = (_pick(_addrs, j) or "").strip()[:2000]
+            _co = _clean(_pick(_coords, j))
+            _ex = _extra_row(_sec_loc, j)
+            if not any((_nm, _ad, _co)) and not any(_ex.values()):
+                continue
+            if not _nm and _col_req(_sec_loc, "name"):
+                errors.append("Page 2: a location to be connected needs its name.")
+                continue
+            fmt["locations"].append({"name": _nm, "address": _ad, "coordinates": _co})
+            fmt["extra"].setdefault("locations", []).append(_ex)
+        if _sec_loc.get("required") and not fmt["locations"]:
+            errors.append("Page 2: add at least one location to be connected.")
+    _sec_svc = _sec("service_locations")
+    if _sec_svc:
+        _snames = _lst("svc_name")
+        _bws = _lst("svc_bandwidth")
+        _sremarks = _lst("svc_remarks")
+        for j in range(_nrows(_sec_svc, _snames, _bws, _sremarks)):
+            _nm = _clean(_pick(_snames, j))
+            _bw = _clean(_pick(_bws, j))
+            _rm = (_pick(_sremarks, j) or "").strip()[:2000]
+            _ex = _extra_row(_sec_svc, j)
+            if not any((_nm, _bw, _rm)) and not any(_ex.values()):
+                continue
+            if not _nm and _col_req(_sec_svc, "name"):
+                errors.append("Page 2: a service location needs its name.")
+                continue
+            if not _bw and _col_req(_sec_svc, "bandwidth"):
+                errors.append(f"Page 2: service location {_nm} needs its bandwidth.")
+                continue
+            fmt["service_locations"].append({"name": _nm, "bandwidth": _bw, "remarks": _rm})
+            fmt["extra"].setdefault("service_locations", []).append(_ex)
+        if _sec_svc.get("required") and not fmt["service_locations"]:
+            errors.append("Page 2: add at least one service location.")
     # Build 124: GGC and FNA. Build 126: the name is picked from a
     # dropdown fed from the locations table, so a row with a bandwidth
     # or remarks needs its location. Build 127: the tables are
@@ -1927,62 +2210,105 @@ def _read_sof_format(f, i, errors):
     # a row with anything in it needs its location, and a row with
     # nothing in it is the blank row and is not stored.
     for _key, _label in (("ggc", "GGC"), ("fna", "FNA")):
+        _sec_g = _sec(_key)
+        if not _sec_g:
+            continue
         _nms = _lst(_key + "_name")
         _bws = _lst(_key + "_bandwidth")
         _rms = _lst(_key + "_remarks")
-        for j in range(max(len(_nms), len(_bws), len(_rms))):
+        for j in range(_nrows(_sec_g, _nms, _bws, _rms)):
             _nm = _clean(_pick(_nms, j))
             _bw = _clean(_pick(_bws, j))
             _rm = (_pick(_rms, j) or "").strip()[:2000]
-            if not any((_nm, _bw, _rm)):
+            _ex = _extra_row(_sec_g, j)
+            if not any((_nm, _bw, _rm)) and not any(_ex.values()):
                 continue
-            if not _nm:
+            if not _nm and _col_req(_sec_g, "name"):
                 errors.append(f"Page 2: the {_label} row needs its location.")
                 continue
             fmt[_key].append({"name": _nm, "bandwidth": _bw, "remarks": _rm})
+            fmt["extra"].setdefault(_key, []).append(_ex)
+        if _sec_g.get("required") and not fmt[_key]:
+            errors.append(f"Page 2: add at least one {_label} row.")
     # Build 125: Data Connectivity — two location columns instead of
     # one name. A row with anything in it needs its Location A, and a
     # row with a Location A needs its bandwidth. Location B is optional.
-    _da = _lst("dc_location_a")
-    _db = _lst("dc_location_b")
-    _dbws = _lst("dc_bandwidth")
-    _dremarks = _lst("dc_remarks")
-    for j in range(max(len(_da), len(_db), len(_dbws), len(_dremarks))):
-        _a = _clean(_pick(_da, j))
-        _b = _clean(_pick(_db, j))
-        _bw = _clean(_pick(_dbws, j))
-        _rm = (_pick(_dremarks, j) or "").strip()[:2000]
-        if not any((_a, _b, _bw, _rm)):
-            continue
-        if not _a:
-            errors.append("Page 2: a data connectivity row needs its Location A.")
-            continue
-        if not _bw:
-            errors.append(f"Page 2: data connectivity {_a} needs its bandwidth.")
-            continue
-        fmt["data_connectivity"].append({"location_a": _a, "location_b": _b,
-                                         "bandwidth": _bw, "remarks": _rm})
+    _sec_dc = _sec("data_connectivity")
+    if _sec_dc:
+        _da = _lst("dc_location_a")
+        _db = _lst("dc_location_b")
+        _dbws = _lst("dc_bandwidth")
+        _dremarks = _lst("dc_remarks")
+        for j in range(_nrows(_sec_dc, _da, _db, _dbws, _dremarks)):
+            _a = _clean(_pick(_da, j))
+            _b = _clean(_pick(_db, j))
+            _bw = _clean(_pick(_dbws, j))
+            _rm = (_pick(_dremarks, j) or "").strip()[:2000]
+            _ex = _extra_row(_sec_dc, j)
+            if not any((_a, _b, _bw, _rm)) and not any(_ex.values()):
+                continue
+            if not _a and _col_req(_sec_dc, "location_a"):
+                errors.append("Page 2: a data connectivity row needs its Location A.")
+                continue
+            if not _bw and _col_req(_sec_dc, "bandwidth"):
+                errors.append(f"Page 2: data connectivity {_a} needs its bandwidth.")
+                continue
+            fmt["data_connectivity"].append({"location_a": _a, "location_b": _b,
+                                            "bandwidth": _bw, "remarks": _rm})
+            fmt["extra"].setdefault("data_connectivity", []).append(_ex)
+        if _sec_dc.get("required") and not fmt["data_connectivity"]:
+            errors.append("Page 2: add at least one data connectivity row.")
     # Build 125: Others — a row with anything in it needs its Service.
     # Build 126: a row has a Location Name (plain text) after SL.
-    _oloc = _lst("oth_location")
-    _osvc = _lst("oth_service")
-    _odet = _lst("oth_details")
-    _orm = _lst("oth_remarks")
-    for j in range(max(len(_oloc), len(_osvc), len(_odet), len(_orm))):
-        _lc = _clean(_pick(_oloc, j))
-        _sv = _clean(_pick(_osvc, j))
-        _dt = (_pick(_odet, j) or "").strip()[:2000]
-        _rm = (_pick(_orm, j) or "").strip()[:2000]
-        if not any((_lc, _sv, _dt, _rm)):
+    _sec_oth = _sec("others")
+    if _sec_oth:
+        _oloc = _lst("oth_location")
+        _osvc = _lst("oth_service")
+        _odet = _lst("oth_details")
+        _orm = _lst("oth_remarks")
+        for j in range(_nrows(_sec_oth, _oloc, _osvc, _odet, _orm)):
+            _lc = _clean(_pick(_oloc, j))
+            _sv = _clean(_pick(_osvc, j))
+            _dt = (_pick(_odet, j) or "").strip()[:2000]
+            _rm = (_pick(_orm, j) or "").strip()[:2000]
+            _ex = _extra_row(_sec_oth, j)
+            if not any((_lc, _sv, _dt, _rm)) and not any(_ex.values()):
+                continue
+            if not _sv and _col_req(_sec_oth, "service"):
+                errors.append("Page 2: an Others row needs its Service.")
+                continue
+            fmt["others"].append({"location_name": _lc, "service": _sv,
+                                  "service_details": _dt, "remarks": _rm})
+            fmt["extra"].setdefault("others", []).append(_ex)
+        if _sec_oth.get("required") and not fmt["others"]:
+            errors.append("Page 2: add at least one Others row.")
+    # Build 133: a table the portal admin added — every column is read
+    # generically, one row per posted entry. A row with anything in it
+    # needs its first required column (or its first column); a table
+    # marked required needs at least one row.
+    for _s in defn["sections"]:
+        if _s["kind"] != "table" or _s["key"] in FMT_BUILTIN_TABLES:
             continue
-        if not _sv:
-            errors.append("Page 2: an Others row needs its Service.")
-            continue
-        fmt["others"].append({"location_name": _lc, "service": _sv,
-                              "service_details": _dt, "remarks": _rm})
-    # Build 125: one Technical details comment per sub-heading.
-    for _key in ("locations", "service_locations", "ggc", "fna", "data_connectivity", "others"):
-        fmt["comments"][_key] = _txt("comment_" + _key)
+        _rows = []
+        for j in range(_nrows(_s)):
+            _row = {c["key"]: _extra_cell(_s, c, j) for c in _s["columns"]}
+            if not any(_row.values()):
+                continue
+            _need = next((c for c in _s["columns"] if c.get("required")),
+                         _s["columns"][0] if _s["columns"] else None)
+            if _need and not _row.get(_need["key"]):
+                errors.append(f"Page 2: a {_s['heading']} row needs its {_need['heading']}.")
+                continue
+            _rows.append(_row)
+        if _rows:
+            fmt["extra"][_s["key"]] = _rows
+        elif _s.get("required"):
+            errors.append(f"Page 2: add at least one row to {_s['heading']}.")
+    # Build 125: one Technical details comment per sub-heading — the
+    # heading is the one the portal admin set on the table.
+    for _s in defn["sections"]:
+        if _s["kind"] == "table" and (_s.get("comments") or {}).get("enabled"):
+            fmt["comments"][_s["key"]] = _txt("comment_" + _s["key"])
     # Build 126: the Technical Details, Last Mile and Offnet Support
     # sections are off the form, so nothing is read for them here —
     # the answers already stored stay in the database, and the change
@@ -2242,15 +2568,18 @@ def _read_form(db, existing, am_mode=False, contacts_locked=False,
             continue
         # Build 123: an Internet/Data SOF carries its SERVICE DETAILS
         # format — a legacy "Internet" SOF too; the other types have no
-        # format yet. When no format section was posted for an existing
-        # SOF (a re-save that only touches other fields), the stored
-        # format stands — the same way the contacts stand when no
-        # contact table is posted.
-        if row["service_type"] in FORMAT_TYPES:
+        # format yet. Build 133: the format is the service's definition
+        # — a type the portal admin gave tables to carries one too.
+        # When no format section was posted for an existing SOF (a
+        # re-save that only touches other fields), the stored format
+        # stands — the same way the contacts stand when no contact
+        # table is posted.
+        _fmt_def = _sof_format_def(db, row["service_type"])
+        if _sof_format_def_has_tables(_fmt_def):
             if sid and not any(k.startswith("fmt_") and k.endswith(f"_{i}") for k in f.keys()):
-                row["format"] = _format_from_db(db, sid)
+                row["format"] = _format_from_db(db, sid, _fmt_def)
             else:
-                row["format"] = _read_sof_format(f, i, errors)
+                row["format"] = _read_sof_format(f, i, errors, _fmt_def, request.files)
                 # Build 126: the Technical Details, Last Mile and Offnet
                 # Support answers are off the form, so an existing SOF's
                 # stored answers travel in the format dict — a re-save
@@ -2464,6 +2793,8 @@ def _show_form(db, form, cid=None, c=None, errors=None, am_mode=False, page1_loc
                            blank_service=_blank_form()["services"][0],
                            fields=fields, fmap=fmap, am_mode=am_mode, page1_locked=page1_locked,
                            services_blank=services_blank,
+                           fmt_defs=_sof_format_defs(db),
+                           fmt_types=_sof_format_types_with_tables(db),
                            used_service_types=used_service_types or [],
                            contacts_locked=page1_locked if contacts_locked is None else contacts_locked,
                            contacts_fresh=contacts_fresh,
@@ -2746,7 +3077,7 @@ def _edit_services(db, c, roles):
             # keeps the stored format, unless the type moved away from
             # Internet/Data, which drops it.
             _fmt = row.get("format")
-            if row["service_type"] not in FORMAT_TYPES:
+            if not _sof_format_def_has_tables(_sof_format_def(db, row["service_type"])):
                 _fmt = None if row["service"] != old["service"] else _format_from_db(db, sid)
             _fmt_changed = _format_norm(_fmt) != _format_norm(_format_from_db(db, sid))
             if _fmt_changed:
@@ -3341,6 +3672,8 @@ def sof_edit(cid, sid):
                                contact_kind_label=CONTACT_KIND_LABEL,
                                dept_names={d["id"]: d["name"] for d in _departments},
                                fmap=_fmap, service_types=SERVICE_TYPES,
+                               fmt_def=_sof_format_def(db, row["service_type"]),
+                               fmt_types=_sof_format_types_with_tables(db),
                                work_orders=_work_order_uploads(db, sid))
     f = request.form
     # The SOF's own fields — the Service Type is fixed when the SOF is
@@ -3424,9 +3757,10 @@ def sof_edit(cid, sid):
     # posted at all (an edit that only touches the SOF itself — the
     # dates, say), the stored format stands, the same way the
     # contacts stand when no contact table is posted.
-    if new["service_type"] in FORMAT_TYPES:
+    _edit_fmt_def = _sof_format_def(db, new["service_type"])
+    if _sof_format_def_has_tables(_edit_fmt_def):
         if any(k.startswith("fmt_") and k.endswith("_0") for k in f.keys()):
-            _fmt = _read_sof_format(f, 0, errors)
+            _fmt = _read_sof_format(f, 0, errors, _edit_fmt_def, request.files)
             _fmt.update(_format_legacy(db, sid))
             new["format"] = _fmt
         else:
@@ -3502,6 +3836,8 @@ def sof_edit(cid, sid):
                                contact_kinds=CONTACT_KINDS, contact_kind_label=CONTACT_KIND_LABEL,
                                dept_names={d["id"]: d["name"] for d in _departments},
                                fmap=_fmap, service_types=SERVICE_TYPES,
+                               fmt_def=_sof_format_def(db, _r["service_type"]),
+                               fmt_types=_sof_format_types_with_tables(db),
                                work_orders=_work_order_uploads(db, sid))
     old = _sof_snapshot(row)
     old["client"] = _client_snapshot(c)
@@ -3987,6 +4323,24 @@ def sof_work_order_download(cid, sid):
     return _send_stored(info)
 
 
+@bp.route("/<int:cid>/sof/<int:sid>/format-attachment/<section>/<int:position>/<col>")
+@login_required
+def sof_format_attachment(cid, sid, section, position, col):
+    """Build 133: download one file uploaded into an added attachment
+    column of a SOF's format — the same stored-file check as the work
+    order download: anyone who may open the client may open it."""
+    db, c, roles = _load(cid)
+    row = db.execute("SELECT * FROM client_services WHERE id=? AND client_id=?", (sid, cid)).fetchone()
+    if row is None:
+        abort(404)
+    _cell = db.execute("SELECT value FROM client_sof_format_extra WHERE sof_id=? AND section_key=? "
+                       "AND position=? AND column_key=?", (sid, section, position, col)).fetchone()
+    info = _file_info(_cell["value"]) if _cell else None
+    if info is None:
+        abort(404)
+    return _send_stored(info)
+
+
 @bp.route("/<int:cid>/sof/<int:sid>/work-order/upload", methods=["POST"])
 @login_required
 def sof_work_order_upload(cid, sid):
@@ -4109,6 +4463,7 @@ def sof_view(cid, sid):
         _r["department_name"] = (_dept_names.get(_r["department_id"]) if _r["side"] == "hrc"
                                  else (_r.get("department_name") or ""))
     _commercial = _commercial_from_db(db, sid)
+    _fmt_def = _sof_format_def(db, row.get("service_type") or "")
     return render_template(
         "sof_view.html", c=c, s=row, f=_file_info(row["sof_file"]),
         sof_files=_sof_file_uploads(db, sid),
@@ -4120,6 +4475,12 @@ def sof_view(cid, sid):
         fmap={fld["field_key"]: fld for p in (1, 2) for fld in _fields[p] if fld["field_key"]},
         custom=_load_custom(db, cid),
         contacts=contacts, fmt=_format_from_db(db, sid),
+        fmt_def=_fmt_def,
+        # Build 133: the headings as the PDF prints them — title case,
+        # the way the View's headings always read — while the form
+        # keeps them as the portal admin typed them.
+        fmt_headings={s["key"]: exports._display_heading(s.get("heading") or s["key"])
+                      for s in _fmt_def.get("sections") or []},
         commercial=_commercial, pay_runs=_pay_runs(_commercial.get("payments") or []),
         approver=_sof_approver(db, c, sid),
         work_orders=_work_order_uploads(db, sid),
@@ -4264,7 +4625,8 @@ def _build_sof_pdf(db, c, s, overlay=None, overlay_approver=None):
     return exports.sof_pdf(client, service, contacts, custom_vals, code,
                            setting_get(db, "company_name", config.DEFAULT_COMPANY_NAME),
                            config.DEFAULT_COMPANY_ADDRESS, qr,
-                           fmt=fmt, commercial=commercial, approver=approver)
+                           fmt=fmt, commercial=commercial, approver=approver,
+                           fmt_def=_sof_format_def(db, s.get("service_type") or ""))
 
 
 def _sof_with_code(db, cid, sid):
@@ -4470,6 +4832,298 @@ def form_setup():
     return render_template("client_form_setup.html",
                            fields={p: _form_fields(db, p) for p in (1, 2)},
                            types=FIELD_TYPES, type_labels=dict(FIELD_TYPES), structural=STRUCTURAL_REQUIRED)
+
+
+# ---------------------------------------------------------------- SOF format: the portal admin sets up the Services page per service
+@bp.route("/sof-format", methods=["GET", "POST"])
+@login_required
+def sof_format():
+    """The portal admin sets up the Services page (page 2 of the Add
+    Client form) for one service type at a time (build 133): the
+    headings and sub-headings, the tables and their columns, the
+    dropdowns and where they fetch from, the attachment upload and the
+    comments sections. One action per submit, the way the Form setup
+    page works: Save keeps the typed edits; Add, Delete, Move, Merge
+    and Split act on the stored format at once and the page reloads.
+    A changed format only affects new SOFs — ones already made keep
+    the format they were made with. Deleting a table or a column
+    deletes its stored values too, the way deleting a field does on
+    the Form setup page; the work order files stay, only the upload
+    box leaves the form."""
+    db = get_db()
+    if not is_portal_admin(g.user):
+        abort(403)
+    service = (request.values.get("service") or "Internet/Data").strip()
+    if service not in SERVICE_TYPES:
+        service = "Internet/Data"
+    defn = _sof_format_def(db, service)
+    if request.method == "POST":
+        action = (request.form.get("action") or "").strip()
+        parts = action.split(":")
+        kind = parts[0]
+
+        def _section(key):
+            return next((s for s in defn["sections"] if s["key"] == key), None)
+
+        def _save(msg):
+            _save_sof_format_def(db, service, defn, g.user["id"])
+            flash(msg, "ok")
+            return redirect(url_for("clients.sof_format", service=service))
+
+        if kind == "save":
+            defn["banner"] = _clean(request.form.get("banner"), 255) or "SERVICE DETAILS"
+            for sec in defn["sections"]:
+                sec["heading"] = _clean(request.form.get(f"sec_heading_{sec['key']}"), 255) or sec["heading"]
+                sec["bar"] = _clean(request.form.get(f"sec_bar_{sec['key']}"), 255) or ""
+                if sec["kind"] == "table":
+                    for col in sec["columns"]:
+                        pfx = f"col_{sec['key']}_{col['key']}_"
+                        col["heading"] = _clean(request.form.get(pfx + "heading"), 255) or col["heading"]
+                        _t = (request.form.get(pfx + "type") or col["type"]).strip()
+                        if _t not in [t for t, _l in FMT_COLUMN_TYPES]:
+                            _t = col["type"]
+                        if _t == "attachment" and sec["key"] in FMT_BUILTIN_TABLES \
+                                and col["key"] in FMT_BUILTIN_COLUMNS[sec["key"]]:
+                            flash(f"'{col['heading']}' is a built-in column — an attachment needs "
+                                  f"its own column, added with + Add column.", "error")
+                            _t = col["type"]
+                        col["type"] = _t
+                        col["required"] = 1 if request.form.get(pfx + "required") else 0
+                        if _t == "dropdown":
+                            _s = (request.form.get(pfx + "source") or col.get("source") or "fixed").strip()
+                            if _s not in [s for s, _l in FMT_DROPDOWN_SOURCES]:
+                                _s = "fixed"
+                            if sec["key"] == "locations" and _s.startswith("locations."):
+                                # The locations table feeds the dropdowns —
+                                # a dropdown inside it cannot be fed from
+                                # itself, there is nothing to pick from yet.
+                                flash(f"'{col['heading']}' is on the locations table, so its dropdown "
+                                      f"cannot fetch from the locations — pick another source.", "error")
+                                _s = col.get("source") or "fixed"
+                            col["source"] = _s
+                            col["source_dept"] = _clean(request.form.get(pfx + "source_dept"), 255) or ""
+                            if _s == "fixed":
+                                col["options"] = [o.strip() for o in
+                                                  (request.form.get(pfx + "options") or "").splitlines()
+                                                  if o.strip()][:200]
+                            else:
+                                col["options"] = []
+                    if sec.get("comments"):
+                        sec["comments"]["heading"] = _clean(
+                            request.form.get(f"cmt_heading_{sec['key']}"), 255) or "Technical details"
+            return _save("Saved.")
+        if kind == "add_table":
+            heading = _clean(request.form.get("new_table_heading"), 255)
+            if not heading:
+                flash("Type the heading for the new table.", "error")
+            elif any(s["heading"].lower() == heading.lower() for s in defn["sections"]):
+                flash("A table with that heading is already on this page.", "error")
+            else:
+                _n = 1
+                while any(s["key"] == f"custom{_n}" for s in defn["sections"]):
+                    _n += 1
+                defn["sections"].append({"key": f"custom{_n}", "heading": heading, "kind": "table",
+                                         "bar": "", "required": False,
+                                         "columns": [{"key": "x1", "heading": "Column 1",
+                                                      "type": "text", "required": False}],
+                                         "comments": {"heading": "Technical details", "enabled": True},
+                                         "spans": []})
+                return _save("Table added.")
+        if kind == "add_attachment":
+            if any(s["key"] == "work_order" for s in defn["sections"]):
+                flash("The work order upload is already on this page.", "error")
+            else:
+                defn["sections"].append({"key": "work_order", "heading": "WORK ORDER",
+                                         "kind": "attachment"})
+                return _save("Work order upload added.")
+        if kind == "add_column" and len(parts) == 2:
+            sec = _section(parts[1])
+            heading = _clean(request.form.get(f"new_col_heading_{sec['key']}"), 255) if sec else ""
+            _t = (request.form.get(f"new_col_type_{sec['key']}") or "text").strip() if sec else "text"
+            if not sec:
+                flash("That table is gone — reload the page.", "error")
+            elif not heading:
+                flash("Type the heading for the new column.", "error")
+            elif any(c["heading"].lower() == heading.lower() for c in sec["columns"]):
+                flash("A column with that heading is already in this table.", "error")
+            elif _t not in [t for t, _l in FMT_COLUMN_TYPES]:
+                flash("Pick a data format for the new column.", "error")
+            else:
+                _n = 1
+                while any(c["key"] == f"x{_n}" for c in sec["columns"]):
+                    _n += 1
+                sec["columns"].append({"key": f"x{_n}", "heading": heading, "type": _t,
+                                       "required": False})
+                return _save("Column added.")
+        def _fed_from(col=None):
+            # True when a dropdown somewhere in the format fetches from
+            # the locations table — from its `col` when one is given, or
+            # from either column. The locations table and its Name and
+            # Address columns feed those dropdowns, so they cannot go
+            # while a dropdown still fetches from them.
+            for _s in defn["sections"]:
+                if _s["kind"] != "table":
+                    continue
+                for _c in _s["columns"]:
+                    if _c["type"] == "dropdown" and (_c.get("source") or "").startswith("locations."):
+                        if col is None or _c["source"] == "locations." + col:
+                            return True
+            return False
+
+        if kind == "del_table" and len(parts) == 2:
+            sec = _section(parts[1])
+            if sec:
+                if sec["key"] == "locations" and _fed_from():
+                    flash("The locations table feeds the dropdowns — change those dropdowns to another source first.", "error")
+                    return redirect(url_for("clients.sof_format", service=service))
+                defn["sections"] = [s for s in defn["sections"] if s["key"] != sec["key"]]
+                if sec["key"] in FMT_BUILTIN_TABLES:
+                    _tbl = FMT_BUILTIN_TABLES[sec["key"]][0]
+                    db.execute("DELETE FROM " + _tbl)
+                db.execute("DELETE FROM client_sof_section_comments WHERE section_key=?", (sec["key"],))
+                db.execute("DELETE FROM client_sof_format_extra WHERE section_key=?", (sec["key"],))
+                db.commit()
+                _save_sof_format_def(db, service, defn, g.user["id"])
+                if sec["key"] == "work_order":
+                    flash("Work order upload removed from the form — the files already uploaded stay.", "ok")
+                else:
+                    flash(f"'{sec['heading']}' deleted — its stored values are gone too.", "ok")
+                return redirect(url_for("clients.sof_format", service=service))
+        if kind == "del_column" and len(parts) == 3:
+            sec = _section(parts[1])
+            col = next((c for c in sec["columns"] if c["key"] == parts[2]), None) if sec else None
+            if sec and col:
+                if sec["key"] == "locations" and col["key"] in ("name", "address") and _fed_from(col["key"]):
+                    flash(f"The {col['heading']} column feeds the dropdowns — change those dropdowns to another source first.", "error")
+                    return redirect(url_for("clients.sof_format", service=service))
+                if len(sec["columns"]) <= 1:
+                    flash("A table needs at least one column.", "error")
+                else:
+                    sec["columns"] = [c for c in sec["columns"] if c["key"] != col["key"]]
+                    if sec["key"] in FMT_BUILTIN_TABLES and col["key"] in FMT_BUILTIN_COLUMNS[sec["key"]]:
+                        _tbl = FMT_BUILTIN_TABLES[sec["key"]][0]
+                        db.execute("UPDATE " + _tbl + " SET " + col["key"] + "=NULL")
+                        db.commit()
+                    else:
+                        db.execute("DELETE FROM client_sof_format_extra WHERE section_key=? AND column_key=?",
+                                   (sec["key"], col["key"]))
+                        db.commit()
+                    return _save(f"'{col['heading']}' deleted — its stored values are gone too.")
+        if kind == "restore_table" and len(parts) == 2:
+            # A built-in table deleted earlier comes back with its
+            # default columns, at the place it had in the default
+            # format — its stored values are gone for good (deleting
+            # the table deleted them), so it comes back empty.
+            if parts[1] in FMT_BUILTIN_TABLES and _section(parts[1]) is None:
+                _default = next((s for s in SOF_FORMAT_DEFAULTS[service]["sections"]
+                                 if s["key"] == parts[1]), None)
+                if _default is not None:
+                    _keys = [s["key"] for s in SOF_FORMAT_DEFAULTS[service]["sections"]]
+                    _pos = _keys.index(parts[1])
+                    _at = next((i for i, _s in enumerate(defn["sections"])
+                                if _s["key"] in _keys and _keys.index(_s["key"]) > _pos),
+                               len(defn["sections"]))
+                    defn["sections"].insert(_at, copy.deepcopy(_default))
+                    return _save(f"Restored the {_default['heading']} table.")
+            flash("That table is already on the format.", "error")
+        if kind == "restore_column" and len(parts) == 3:
+            # A built-in column deleted earlier comes back at the place
+            # it had — its stored values are gone for good.
+            sec = _section(parts[1])
+            if sec and parts[1] in FMT_BUILTIN_TABLES and parts[2] in FMT_BUILTIN_COLUMNS[parts[1]] \
+                    and not any(c["key"] == parts[2] for c in sec["columns"]):
+                _default = next((s for s in SOF_FORMAT_DEFAULTS[service]["sections"]
+                                 if s["key"] == parts[1]), None)
+                _dc = next((c for c in (_default or {}).get("columns", [])
+                            if c["key"] == parts[2]), None)
+                if _dc is not None:
+                    _cols = [c["key"] for c in _default["columns"]]
+                    _pos = _cols.index(parts[2])
+                    _at = next((i for i, _c in enumerate(sec["columns"])
+                                if _c["key"] in _cols and _cols.index(_c["key"]) > _pos),
+                               len(sec["columns"]))
+                    sec["columns"].insert(_at, copy.deepcopy(_dc))
+                    return _save(f"Restored the {_dc['heading']} column.")
+            flash("That column is already on the table.", "error")
+        if kind in ("move_section_up", "move_section_down") and len(parts) == 2:
+            _keys = [s["key"] for s in defn["sections"]]
+            if parts[1] in _keys:
+                _i = _keys.index(parts[1])
+                _j = _i - 1 if kind == "move_section_up" else _i + 1
+                if 0 <= _j < len(_keys):
+                    defn["sections"][_i], defn["sections"][_j] = defn["sections"][_j], defn["sections"][_i]
+                    return _save("Moved.")
+        if kind in ("move_column_up", "move_column_down") and len(parts) == 3:
+            sec = _section(parts[1])
+            if sec:
+                _keys = [c["key"] for c in sec["columns"]]
+                if parts[2] in _keys:
+                    _i = _keys.index(parts[2])
+                    _j = _i - 1 if kind == "move_column_up" else _i + 1
+                    if 0 <= _j < len(_keys):
+                        sec["columns"][_i], sec["columns"][_j] = sec["columns"][_j], sec["columns"][_i]
+                        return _save("Moved.")
+        if kind == "add_field" and len(parts) == 2:
+            _order = ["sof_number", "billing_type", "activation_date",
+                      "commercial_impact_date", "service_end_date"]
+            if parts[1] in _order and all(f["key"] != parts[1] for f in defn["fields"]):
+                _pos = _order.index(parts[1])
+                _at = next((i for i, f in enumerate(defn["fields"])
+                            if _order.index(f["key"]) > _pos), len(defn["fields"]))
+                defn["fields"].insert(_at, {"key": parts[1]})
+                return _save("Field added back.")
+        if kind == "del_field" and len(parts) == 2:
+            if parts[1] in FMT_STRUCTURAL_FIELDS:
+                flash("A structural field cannot be removed.", "error")
+            elif any(f["key"] == parts[1] for f in defn["fields"]):
+                defn["fields"] = [f for f in defn["fields"] if f["key"] != parts[1]]
+                return _save("Field removed from the form.")
+        if kind == "add_comments" and len(parts) == 2:
+            sec = _section(parts[1])
+            if sec and sec.get("comments") is not None:
+                sec["comments"]["enabled"] = True
+                return _save("Comments section added.")
+        if kind == "del_comments" and len(parts) == 2:
+            sec = _section(parts[1])
+            if sec and sec.get("comments") is not None:
+                sec["comments"]["enabled"] = False
+                db.execute("DELETE FROM client_sof_section_comments WHERE section_key=?", (sec["key"],))
+                db.commit()
+                return _save("Comments section deleted — its stored comments are gone too.")
+        if kind == "merge" and len(parts) == 2:
+            sec = _section(parts[1])
+            _col = (request.form.get(f"merge_col_{parts[1]}") or "").strip()
+            try:
+                _start = int(request.form.get(f"merge_start_{parts[1]}") or 0)
+                _count = int(request.form.get(f"merge_count_{parts[1]}") or 0)
+            except ValueError:
+                _start = _count = 0
+            if not sec or not any(c["key"] == _col for c in sec["columns"]):
+                flash("Pick a column to merge.", "error")
+            elif _start < 0 or _count < 2:
+                flash("Merge needs a start row and at least 2 rows.", "error")
+            elif any(s["column"] == _col and not (_start + _count <= s["start"] or _start >= s["start"] + s["count"])
+                     for s in sec.get("spans") or []):
+                flash("Those rows already sit inside a merged cell.", "error")
+            else:
+                sec.setdefault("spans", []).append({"column": _col, "start": _start, "count": _count})
+                return _save("Rows merged.")
+        if kind == "split" and len(parts) == 3:
+            sec = _section(parts[1])
+            try:
+                _idx = int(parts[2])
+            except ValueError:
+                _idx = -1
+            if sec and 0 <= _idx < len(sec.get("spans") or []):
+                sec["spans"].pop(_idx)
+                return _save("Merged cell split back.")
+        return redirect(url_for("clients.sof_format", service=service))
+    return render_template("client_sof_format.html", service=service, service_types=SERVICE_TYPES,
+                           defn=defn, field_labels=FMT_FIELD_LABELS, structural=FMT_STRUCTURAL_FIELDS,
+                           column_types=FMT_COLUMN_TYPES, sources=FMT_DROPDOWN_SOURCES,
+                           builtin_tables=FMT_BUILTIN_TABLES,
+                           builtin_columns=FMT_BUILTIN_COLUMNS,
+                           default_sections=SOF_FORMAT_DEFAULTS[service]["sections"])
 
 
 # ---------------------------------------------------------------- setup: which department plays which part

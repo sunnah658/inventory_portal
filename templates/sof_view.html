@@ -60,43 +60,37 @@ table.cust td, table.cust th{border:1px solid var(--line);padding:6px 8px;text-a
   {% if s['termination_reason'] %}<div class="kv"><b>Termination reason</b><span style="white-space:pre-wrap">{{ s['termination_reason'] }}</span></div>{% endif %}
   <div class="kv"><b>Status</b><span><span class="s {{ 'g' if s['status'] == 'activated' else 'r' if s['status'] == 'terminated' else 'a' }}">{{ sof_status_label[s['status']] }}</span></span></div>
 
-  {% if fmt.locations %}<h3 style="margin:16px 0 4px">List of Locations to be Connected</h3>
-  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Address</th><th>Coordinates</th></tr></thead><tbody>
-    {% for loc in fmt.locations %}<tr><td>{{ loop.index }}</td><td>{{ loc.name }}</td><td>{{ loc.address }}</td><td>{{ loc.coordinates }}</td></tr>{% endfor %}
+  {# Build 133: the format tables come from the service's format
+     definition — the same tables the form and the PDF show, in the
+     same order, with the headings and the comments the portal admin
+     set. A merged cell spans its rows; a file in an added attachment
+     column downloads from the format-attachment route. #}
+  {% set _BUILTIN = {'locations': ('name', 'address', 'coordinates'), 'service_locations': ('name', 'bandwidth', 'remarks'), 'ggc': ('name', 'bandwidth', 'remarks'), 'fna': ('name', 'bandwidth', 'remarks'), 'data_connectivity': ('location_a', 'location_b', 'bandwidth', 'remarks'), 'others': ('location_name', 'service', 'service_details', 'remarks')} %}
+  {% set _W = {'locations': ('34%', '30%', '30%'), 'service_locations': ('34%', '30%', '30%'), 'ggc': ('34%', '30%', '30%'), 'fna': ('34%', '30%', '30%'), 'data_connectivity': ('17%', '17%', '30%', '30%'), 'others': ('17%', '17%', '30%', '30%')} %}
+  {% for sec in fmt_def.sections if sec.kind == 'table' %}
+    {% set _rows = fmt[sec.key] if sec.key in _BUILTIN else fmt.extra[sec.key] %}
+    {% set _x = fmt.extra[sec.key] if sec.key in _BUILTIN else [] %}
+    {% if _rows %}<h3 style="margin:16px 0 4px">{{ fmt_headings[sec.key] }}</h3>
+  <table class="f"><colgroup><col style="width:6%">{% for col in sec.columns %}<col style="width:{{ _W[sec.key][loop.index0] if sec.key in _W else ((94 / sec.columns|length)|round(1)) ~ '%' }}">{% endfor %}</colgroup><thead><tr><th>{{ 'SI' if sec.key == 'locations' else 'SL' }}</th>{% for col in sec.columns %}<th>{{ col.heading }}</th>{% endfor %}</tr></thead><tbody>
+    {% for r in _rows %}
+      {% set _ri = loop.index0 %}
+      {% set _xr = _x[_ri] if _ri < (_x|length) else {} %}
+    <tr><td>{{ loop.index }}</td>
+      {% for col in sec.columns %}
+        {% if sec.key in _BUILTIN %}{% set _v = r[col.key] if col.key in _BUILTIN[sec.key] else _xr[col.key] %}{% else %}{% set _v = r[col.key] %}{% endif %}
+        {% set _sp = namespace(found=none) %}
+        {% for _s in sec.spans or [] %}{% if _s.column == col.key and _ri >= _s.start and _ri < _s.start + _s.count %}{% set _sp.found = _s %}{% endif %}{% endfor %}
+        {% if _sp.found and _ri != _sp.found.start %}{% elif _sp.found %}<td rowspan="{{ _sp.found.count }}">{% if col.type == 'attachment' and _v %}<a href="{{ url_for('clients.sof_format_attachment', cid=c['id'], sid=s['id'], section=sec.key, position=_ri, col=col.key) }}">{{ fmt.extra_files[sec.key][_ri][col.key] if fmt.extra_files and sec.key in fmt.extra_files and _ri in fmt.extra_files[sec.key] and col.key in fmt.extra_files[sec.key][_ri] else _v }}</a>{% else %}{{ _v or '' }}{% endif %}</td>{% else %}<td>{% if col.type == 'attachment' and _v %}<a href="{{ url_for('clients.sof_format_attachment', cid=c['id'], sid=s['id'], section=sec.key, position=_ri, col=col.key) }}">{{ fmt.extra_files[sec.key][_ri][col.key] if fmt.extra_files and sec.key in fmt.extra_files and _ri in fmt.extra_files[sec.key] and col.key in fmt.extra_files[sec.key][_ri] else _v }}</a>{% else %}{{ _v or '' }}{% endif %}</td>{% endif %}
+      {% endfor %}
+    </tr>
+    {% endfor %}
   </tbody></table>
-  {% if fmt.comments.locations %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.locations }}</p>{% endif %}{% endif %}
+  {% if sec.comments and sec.comments.enabled and fmt.comments[sec.key] %}<p class="cmt"><b>{{ sec.comments.heading }}:</b> {{ fmt.comments[sec.key] }}</p>{% endif %}{% endif %}
+  {% endfor %}
 
-  {% if fmt.service_locations %}<h3 style="margin:16px 0 4px">Internet</h3>
-  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
-    {% for r in fmt.service_locations %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
-  </tbody></table>
-  {% if fmt.comments.service_locations %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.service_locations }}</p>{% endif %}{% endif %}
-
-  {% if fmt.ggc %}<h3 style="margin:16px 0 4px">GGC</h3>
-  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
-    {% for r in fmt.ggc %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
-  </tbody></table>
-  {% if fmt.comments.ggc %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.ggc }}</p>{% endif %}{% endif %}
-
-  {% if fmt.fna %}<h3 style="margin:16px 0 4px">FNA</h3>
-  <table class="f"><colgroup><col style="width:6%"><col style="width:34%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
-    {% for r in fmt.fna %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
-  </tbody></table>
-  {% if fmt.comments.fna %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.fna }}</p>{% endif %}{% endif %}
-
-  {% if fmt.data_connectivity %}<h3 style="margin:16px 0 4px">Data Connectivity</h3>
-  <table class="f"><colgroup><col style="width:6%"><col style="width:17%"><col style="width:17%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location A</th><th>Location B</th><th>Bandwidth(Mbps)</th><th>Remarks</th></tr></thead><tbody>
-    {% for r in fmt.data_connectivity %}<tr><td>{{ loop.index }}</td><td>{{ r.location_a }}</td><td>{{ r.location_b }}</td><td>{{ r.bandwidth }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
-  </tbody></table>
-  {% if fmt.comments.data_connectivity %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.data_connectivity }}</p>{% endif %}{% endif %}
-
-  {% if fmt.others %}<h3 style="margin:16px 0 4px">Others</h3>
-  <table class="f"><colgroup><col style="width:6%"><col style="width:17%"><col style="width:17%"><col style="width:30%"><col style="width:30%"></colgroup><thead><tr><th>SL</th><th>Location Name</th><th>Service</th><th>Details</th><th>Remarks</th></tr></thead><tbody>
-    {% for r in fmt.others %}<tr><td>{{ loop.index }}</td><td>{{ r.location_name }}</td><td>{{ r.service }}</td><td>{{ r.service_details }}</td><td>{{ r.remarks }}</td></tr>{% endfor %}
-  </tbody></table>
-  {% if fmt.comments.others %}<p class="cmt"><b>Technical details:</b> {{ fmt.comments.others }}</p>{% endif %}{% endif %}
-
-  <h3 style="margin:16px 0 4px">Work order</h3>
+  {% set _wo_ns = namespace(heading='Work order') %}
+  {% for sec in fmt_def.sections %}{% if sec.kind == 'attachment' %}{% set _wo_ns.heading = fmt_headings[sec.key] %}{% endif %}{% endfor %}
+  <h3 style="margin:16px 0 4px">{{ _wo_ns.heading }}</h3>
   {% if work_orders %}
     {% for wo in work_orders %}<p style="margin:0 0 4px"><a class="b sm" href="{{ url_for('clients.sof_work_order_download', cid=c['id'], sid=s['id'], up=wo['id']) }}">Download {{ wo['file']['original'] }}</a>
     <span class="hint">{% if wo['at'] %}Uploaded on {{ (wo['at']|string)[:10] }}{% endif %}{% if wo['by'] %} · by {{ wo['by'] }}{% endif %}</span></p>{% endfor %}

@@ -244,6 +244,9 @@ details.dt .pop{position:absolute;right:0;top:36px;z-index:15;background:var(--p
 .fmt-wo{margin:8px 0 14px}
 .fmt-wo>label{font-weight:700;font-size:12px;display:block;margin-bottom:4px}
 .fmt-wo input[type=file]{font-size:12px}
+/* Build 133: the note boxes on the Services page format (builder) —
+   the comments section, the merge controls and the restore buttons. */
+.fmt-note{background:#dce6f1;border-radius:6px;padding:8px 10px;font-size:12px}
 /* Build 129: one work order per row on the SOF Edit page — the
    download, the upload date, and the Delete button, one under another. */
 .wo-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}

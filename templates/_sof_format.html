@@ -30,160 +30,124 @@
    is picked, every Bandwidth heading reads BANDWIDTH(Mbps), and the
    GGC and FNA tables are multi-row like the Internet table — + Add
    at the top right, a (-) on the left of every row, a picked location
-   freezing on + Add — one row per location. #}
-{% macro svc_name_options(locations, selected) %}
+   freezing on + Add — one row per location. Build 133: the tables,
+   their headings, their columns and the comments come from the
+   service's format definition (the portal admin's Format button), not
+   from fixed code — a table or a column the admin added renders
+   beside the built-in ones, its cells named fmt_x_<section>_<column>,
+   and a table the admin deleted does not render at all. The built-in
+   tables keep their own field names, their own frozen dropdowns and
+   their own layout, so a SOF saved under the default format renders
+   exactly as before. A merged cell (the admin's Merge) spans its rows
+   on the stored rows only — the blank row you type into is always
+   complete, so + Add always has a row to clone. #}
+{% macro svc_name_options(locations, selected, attr='name') %}
   <option value=""></option>
-  {% for loc in locations %}{% if loc.name %}<option value="{{ loc.name }}"{{ ' selected' if loc.name == selected }}>{{ loc.name }}</option>{% endif %}{% endfor %}
-  {% if selected and selected not in locations|map(attribute='name')|list %}<option value="{{ selected }}" selected>{{ selected }}</option>{% endif %}
+  {% for loc in locations %}{% if loc[attr] %}<option value="{{ loc[attr] }}"{{ ' selected' if loc[attr] == selected }}>{{ loc[attr] }}</option>{% endif %}{% endfor %}
+  {% if selected and selected not in locations|map(attribute=attr)|list %}<option value="{{ selected }}" selected>{{ selected }}</option>{% endif %}
 {% endmacro %}
-{% macro sof_body(i, r, fmap, am_mode, services_blank, show_wo=True) %}
-  <div class="fmt-banner">SERVICE DETAILS</div>
+{% macro fmt_cell(sec, col, val, name, frozen_kind, locs, extra_files) %}
+  {# One format-table cell (build 133): the input for the column's data
+     format, or the frozen name as static text with a hidden input when
+     a locations-fed dropdown already has its value. `frozen_kind` is
+     the dropdown's data attribute (svc-name, ggc-name, fna-name,
+     dc-loc for the built-in tables, loc-src for an added column); the
+     departments and users lists come from the page context. #}
+  {% if col.type == 'dropdown' and (col.source or 'fixed') in ('locations.name', 'locations.address') %}
+    {% if val %}
+      <span class="fmt-static" data-frozen="{{ frozen_kind }}"{% if frozen_kind == 'loc-src' %} data-frozen-src="{{ col.source }}"{% endif %}>{{ val }}</span><input type="hidden" name="{{ name }}" value="{{ val }}">
+    {% else %}
+      <select class="fmt-in" name="{{ name }}" data-{{ frozen_kind }}{% if frozen_kind == 'loc-src' %}="{{ col.source }}"{% endif %}>{{ svc_name_options(locs, val, 'name' if col.source == 'locations.name' else 'address') }}</select>
+    {% endif %}
+  {% elif col.type == 'dropdown' %}
+    {% set _ns = namespace(opts=[]) %}
+    {% if col.source == 'fixed' %}{% for o in col.options or [] %}{% set _ns.opts = _ns.opts + [o] %}{% endfor %}
+    {% elif col.source == 'departments' %}{% for d in departments or [] %}{% set _ns.opts = _ns.opts + [d.name] %}{% endfor %}
+    {% elif col.source == 'users' %}{% for uid, u in (users_info or {}).items() %}{% if not col.source_dept or (dept_names or {}).get(u.department_id, '')|lower|trim == col.source_dept|lower|trim %}{% set _ns.opts = _ns.opts + [u.full_name] %}{% endif %}{% endfor %}
+    {% endif %}
+    {% if val and val not in _ns.opts %}{% set _ns.opts = _ns.opts + [val] %}{% endif %}
+    <select class="fmt-in" name="{{ name }}"><option value=""></option>{% for o in _ns.opts %}<option value="{{ o }}"{{ ' selected' if o == val }}>{{ o }}</option>{% endfor %}</select>
+  {% elif col.type == 'longtext' %}
+    <textarea class="fmt-ta" name="{{ name }}" rows="2">{{ val }}</textarea>
+  {% elif col.type == 'date' %}
+    <input class="fmt-in" name="{{ name }}" type="date" value="{{ val }}">
+  {% elif col.type == 'yesno' %}
+    <select class="fmt-in" name="{{ name }}"><option value=""></option><option value="Yes"{{ ' selected' if val == 'Yes' }}>Yes</option><option value="No"{{ ' selected' if val == 'No' }}>No</option></select>
+  {% elif col.type == 'attachment' %}
+    <input type="file" name="{{ name }}">{% if val %}<span class="hint">{{ extra_files or val }}</span><input type="hidden" name="{{ name }}_keep" value="{{ val }}">{% endif %}
+  {% else %}
+    <input class="fmt-in" name="{{ name }}" type="text" maxlength="{{ 2000 if sec.key == 'others' and col.key == 'service_details' else 255 }}" value="{{ val }}">
+  {% endif %}
+{% endmacro %}
+{% macro sof_body(i, r, fmap, am_mode, services_blank, show_wo=True, fmt_def=None, fmt_types=None) %}
+  {% set defn = fmt_def if fmt_def else {'banner': 'SERVICE DETAILS', 'fields': [{'key': 'sof_number'}, {'key': 'billing_type'}, {'key': 'activation_date'}, {'key': 'commercial_impact_date'}, {'key': 'service_end_date'}], 'sections': []} %}
+  {% set field_keys = defn.fields|map(attribute='key')|list %}
+  {% set _types = fmt_types if fmt_types else ['Internet/Data', 'Internet'] %}
+  {% set _pay_labels = {} %}
+  {% for _k, _d in {'service_locations': 'Internet', 'ggc': 'GGC', 'fna': 'FNA', 'data_connectivity': 'Data Connectivity'}.items() %}
+    {% set _s = (defn.sections|selectattr('key', 'equalto', _k)|list|first) %}
+    {% set _ = _pay_labels.update({_k: (_s.heading if _s else _d)}) %}
+  {% endfor %}
+  <div class="fmt-banner">{{ defn.banner }}</div>
+  {% if 'sof_number' in field_keys %}
   <div class="sofrow">
     <div class="soffield"><label>{{ fmap['sof_number'].name }} <span class="req">*</span></label><input class="fmt-in" name="sof_number" type="text" maxlength="255" value="{{ r.sof_number }}" data-check-url="{{ url_for('clients.sof_number_check') }}"><div class="sub" data-sof-num-warn hidden style="color:#b3261e">This SOF number is already used on another SOF. Use a different number.</div></div>
     <div class="soffield"></div>
     <div class="soffield"></div>
   </div>
+  {% endif %}
   <div class="fmt-sub"><span>Dates</span></div>
   <div class="sofrow">
-    <div class="soffield"><label>Billing Mode</label><select class="fmt-in" name="sof_billing_type"><option value="">Choose billing mode</option><option value="Prepaid"{{ ' selected' if r.billing_type == 'Prepaid' }}>Prepaid</option><option value="Postpaid"{{ ' selected' if r.billing_type == 'Postpaid' }}>Postpaid</option></select></div>
-    <div class="soffield"><label>{{ fmap['sof_activation_date'].name }}{% if not am_mode %} <span class="req">*</span>{% endif %}</label><input class="fmt-in" name="sof_activation_date" type="date" value="{{ r.activation_date }}"{% if not am_mode %} required{% endif %}></div>
-    <div class="soffield"><label>Commercial impact date</label><input class="fmt-in" name="sof_commercial_impact_date" type="date" value="{{ r.commercial_impact_date }}"></div>
-    <div class="soffield"><label>Service end date</label><input class="fmt-in" name="sof_service_end_date" type="date" value="{{ r.termination_date }}"></div>
+    {% if 'billing_type' in field_keys %}<div class="soffield"><label>Billing Mode</label><select class="fmt-in" name="sof_billing_type"><option value="">Choose billing mode</option><option value="Prepaid"{{ ' selected' if r.billing_type == 'Prepaid' }}>Prepaid</option><option value="Postpaid"{{ ' selected' if r.billing_type == 'Postpaid' }}>Postpaid</option></select></div>{% endif %}
+    {% if 'activation_date' in field_keys %}<div class="soffield"><label>{{ fmap['sof_activation_date'].name }}{% if not am_mode %} <span class="req">*</span>{% endif %}</label><input class="fmt-in" name="sof_activation_date" type="date" value="{{ r.activation_date }}"{% if not am_mode %} required{% endif %}></div>{% endif %}
+    {% if 'commercial_impact_date' in field_keys %}<div class="soffield"><label>Commercial impact date</label><input class="fmt-in" name="sof_commercial_impact_date" type="date" value="{{ r.commercial_impact_date }}"></div>{% endif %}
+    {% if 'service_end_date' in field_keys %}<div class="soffield"><label>Service end date</label><input class="fmt-in" name="sof_service_end_date" type="date" value="{{ r.termination_date }}"></div>{% endif %}
   </div>
-  <div data-svc-fmt{% if r.service_type not in ('Internet/Data', 'Internet') %} hidden{% endif %}>
-    <div class="fmt-bar">NETWORK AND RELATED SERVICES</div>
-    <div class="fmt-sub"><span>LIST OF LOCATIONS TO BE CONNECTED</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
+  {% set _is_fmt = r.service_type in _types or (r.service_type and r.service_type|lower in ('internet', 'internet/data')) %}
+  <div data-svc-fmt{% if not _is_fmt %} hidden{% endif %} data-pay-labels='{{ _pay_labels|tojson }}' data-fmt-type="{{ 'Internet/Data' if (not r.service_type or r.service_type|lower in ('internet', 'internet/data')) else r.service_type }}">
+    {% for sec in defn.sections %}
+    {% if sec.bar %}<div class="fmt-bar">{{ sec.bar }}</div>{% endif %}
+    {% if sec.kind == 'table' %}
+    {% set _builtin = sec.key in ['locations', 'service_locations', 'ggc', 'fna', 'data_connectivity', 'others'] %}
+    {% set _rows = r.format[sec.key] if _builtin else (r.format.extra[sec.key] or []) %}
+    {% set _ex = (r.format.extra[sec.key] or []) if _builtin else [] %}
+    {% set _legacy_name = {'locations': {'name': 'loc_name', 'address': 'loc_address', 'coordinates': 'loc_coords'}, 'service_locations': {'name': 'svc_name', 'bandwidth': 'svc_bandwidth', 'remarks': 'svc_remarks'}, 'ggc': {'name': 'ggc_name', 'bandwidth': 'ggc_bandwidth', 'remarks': 'ggc_remarks'}, 'fna': {'name': 'fna_name', 'bandwidth': 'fna_bandwidth', 'remarks': 'fna_remarks'}, 'data_connectivity': {'location_a': 'dc_location_a', 'location_b': 'dc_location_b', 'bandwidth': 'dc_bandwidth', 'remarks': 'dc_remarks'}, 'others': {'location_name': 'oth_location', 'service': 'oth_service', 'service_details': 'oth_details', 'remarks': 'oth_remarks'}} %}
+    {% set _legacy_kind = {'service_locations': 'svc-name', 'ggc': 'ggc-name', 'fna': 'fna-name', 'data_connectivity': 'dc-loc'} %}
+    <div class="fmt-sub"><span>{{ sec.heading }}</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
     <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SI</th><th>LOCATION NAME</th><th>ADDRESS</th><th>COORDINATES</th></tr></thead>
+      <thead><tr><th style="width:36px"></th><th style="width:36px">{{ 'SI' if sec.key == 'locations' else 'SL' }}</th>{% for col in sec.columns %}<th>{{ col.heading }}</th>{% endfor %}</tr></thead>
       <tbody>
-      {% for loc in r.format.locations %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-si>{{ loop.index }}</td>
-        <td><input class="fmt-in" name="fmt_loc_name_{{ i }}" type="text" maxlength="255" value="{{ loc.name }}"></td>
-        <td><input class="fmt-in" name="fmt_loc_address_{{ i }}" type="text" maxlength="255" value="{{ loc.address }}"></td>
-        <td><input class="fmt-in" name="fmt_loc_coords_{{ i }}" type="text" maxlength="255" value="{{ loc.coordinates }}"></td></tr>
+      {% for _j in range((_rows|length) + 1) %}
+        {% set _stored = _j < (_rows|length) %}
+        {% set _row = _rows[_j] if _stored else {} %}
+        {% set _xrow = (_ex[_j] if _j < (_ex|length) else {}) if _builtin else _row %}
+        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-{{ 'si' if sec.key == 'locations' else 'sl' }}>{{ _j + 1 }}</td>
+        {% for col in sec.columns %}
+          {% set _is_builtin_col = _builtin and col.key in _legacy_name[sec.key] %}
+          {% set _name = ('fmt_' + _legacy_name[sec.key][col.key] + '_' + i|string) if _is_builtin_col else ('fmt_x_' + sec.key + '_' + col.key + '_' + i|string) %}
+          {% set _val = (_row[col.key] or '') if _is_builtin_col else (_xrow[col.key] or '') %}
+          {% set _frozen = (_legacy_kind.get(sec.key, 'loc-src') if _is_builtin_col else 'loc-src') if col.type == 'dropdown' and (col.source or 'fixed') in ('locations.name', 'locations.address') else 'loc-src' %}
+          {% set _span = none %}
+          {% for _sp in sec.spans or [] %}{% if _sp.column == col.key and _stored and _j >= _sp.start and _j < _sp.start + _sp.count %}{% set _span = _sp %}{% endif %}{% endfor %}
+          {% if _span and _j != _span.start %}
+          <td hidden><input type="hidden" name="{{ _name }}" value="{{ _val }}"></td>
+          {% elif _span %}
+          <td rowspan="{{ _span.count }}">{{ fmt_cell(sec, col, _val, _name, _frozen, r.format.locations, (r.format.extra_files[sec.key][_j][col.key] if r.format.extra_files and sec.key in r.format.extra_files and _j in r.format.extra_files[sec.key] and col.key in r.format.extra_files[sec.key][_j] else '')) }}</td>
+          {% else %}
+          <td>{{ fmt_cell(sec, col, _val, _name, _frozen, r.format.locations, (r.format.extra_files[sec.key][_j][col.key] if r.format.extra_files and sec.key in r.format.extra_files and _j in r.format.extra_files[sec.key] and col.key in r.format.extra_files[sec.key][_j] else '')) }}</td>
+          {% endif %}
+        {% endfor %}
+        </tr>
       {% endfor %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-si>{{ r.format.locations|length + 1 }}</td>
-        <td><input class="fmt-in" name="fmt_loc_name_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_loc_address_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_loc_coords_{{ i }}" type="text" maxlength="255"></td></tr>
       </tbody>
     </table>
-    <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_locations_{{ i }}" rows="2">{{ r.format.comments.locations }}</textarea></div>
-    <div class="fmt-bar">SERVICES</div>
-    <div class="fmt-sub"><span>Internet</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
-    <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
-      <tbody>
-      {% for s in r.format.service_locations %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
-        {% if s.name %}
-        <td><span class="fmt-static" data-frozen="svc-name">{{ s.name }}</span><input type="hidden" name="fmt_svc_name_{{ i }}" value="{{ s.name }}"></td>
-        {% else %}
-        <td><select class="fmt-in" name="fmt_svc_name_{{ i }}" data-svc-name>{{ svc_name_options(r.format.locations, s.name) }}</select></td>
-        {% endif %}
-        <td><input class="fmt-in" name="fmt_svc_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ s.bandwidth }}"></td>
-        <td><input class="fmt-in" name="fmt_svc_remarks_{{ i }}" type="text" maxlength="255" value="{{ s.remarks }}"></td></tr>
-      {% endfor %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ r.format.service_locations|length + 1 }}</td>
-        <td><select class="fmt-in" name="fmt_svc_name_{{ i }}" data-svc-name>{{ svc_name_options(r.format.locations, '') }}</select></td>
-        <td><input class="fmt-in" name="fmt_svc_bandwidth_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_svc_remarks_{{ i }}" type="text" maxlength="255"></td></tr>
-      </tbody>
-    </table>
-    <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_service_locations_{{ i }}" rows="2">{{ r.format.comments.service_locations }}</textarea></div>
-    <div class="fmt-sub"><span>GGC</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
-    <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
-      <tbody>
-      {% for g in r.format.ggc %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
-        {% if g.name %}
-        <td><span class="fmt-static" data-frozen="ggc-name">{{ g.name }}</span><input type="hidden" name="fmt_ggc_name_{{ i }}" value="{{ g.name }}"></td>
-        {% else %}
-        <td><select class="fmt-in" name="fmt_ggc_name_{{ i }}" data-ggc-name>{{ svc_name_options(r.format.locations, g.name) }}</select></td>
-        {% endif %}
-        <td><input class="fmt-in" name="fmt_ggc_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ g.bandwidth }}"></td>
-        <td><input class="fmt-in" name="fmt_ggc_remarks_{{ i }}" type="text" maxlength="255" value="{{ g.remarks }}"></td></tr>
-      {% endfor %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ r.format.ggc|length + 1 }}</td>
-        <td><select class="fmt-in" name="fmt_ggc_name_{{ i }}" data-ggc-name>{{ svc_name_options(r.format.locations, '') }}</select></td>
-        <td><input class="fmt-in" name="fmt_ggc_bandwidth_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_ggc_remarks_{{ i }}" type="text" maxlength="255"></td></tr>
-      </tbody>
-    </table>
-    <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_ggc_{{ i }}" rows="2">{{ r.format.comments.ggc }}</textarea></div>
-    <div class="fmt-sub"><span>FNA</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
-    <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
-      <tbody>
-      {% for g in r.format.fna %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
-        {% if g.name %}
-        <td><span class="fmt-static" data-frozen="fna-name">{{ g.name }}</span><input type="hidden" name="fmt_fna_name_{{ i }}" value="{{ g.name }}"></td>
-        {% else %}
-        <td><select class="fmt-in" name="fmt_fna_name_{{ i }}" data-fna-name>{{ svc_name_options(r.format.locations, g.name) }}</select></td>
-        {% endif %}
-        <td><input class="fmt-in" name="fmt_fna_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ g.bandwidth }}"></td>
-        <td><input class="fmt-in" name="fmt_fna_remarks_{{ i }}" type="text" maxlength="255" value="{{ g.remarks }}"></td></tr>
-      {% endfor %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ r.format.fna|length + 1 }}</td>
-        <td><select class="fmt-in" name="fmt_fna_name_{{ i }}" data-fna-name>{{ svc_name_options(r.format.locations, '') }}</select></td>
-        <td><input class="fmt-in" name="fmt_fna_bandwidth_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_fna_remarks_{{ i }}" type="text" maxlength="255"></td></tr>
-      </tbody>
-    </table>
-    <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_fna_{{ i }}" rows="2">{{ r.format.comments.fna }}</textarea></div>
-    <div class="fmt-sub"><span>DATA CONNECTIVITY</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
-    <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION A</th><th>LOCATION B</th><th>BANDWIDTH(Mbps)</th><th>REMARKS</th></tr></thead>
-      <tbody>
-      {% for d in r.format.data_connectivity %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
-        {% if d.location_a %}
-        <td><span class="fmt-static" data-frozen="dc-loc">{{ d.location_a }}</span><input type="hidden" name="fmt_dc_location_a_{{ i }}" value="{{ d.location_a }}"></td>
-        {% else %}
-        <td><select class="fmt-in" name="fmt_dc_location_a_{{ i }}" data-dc-loc>{{ svc_name_options(r.format.locations, d.location_a) }}</select></td>
-        {% endif %}
-        {% if d.location_b %}
-        <td><span class="fmt-static" data-frozen="dc-loc">{{ d.location_b }}</span><input type="hidden" name="fmt_dc_location_b_{{ i }}" value="{{ d.location_b }}"></td>
-        {% else %}
-        <td><select class="fmt-in" name="fmt_dc_location_b_{{ i }}" data-dc-loc>{{ svc_name_options(r.format.locations, d.location_b) }}</select></td>
-        {% endif %}
-        <td><input class="fmt-in" name="fmt_dc_bandwidth_{{ i }}" type="text" maxlength="255" value="{{ d.bandwidth }}"></td>
-        <td><input class="fmt-in" name="fmt_dc_remarks_{{ i }}" type="text" maxlength="255" value="{{ d.remarks }}"></td></tr>
-      {% endfor %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ r.format.data_connectivity|length + 1 }}</td>
-        <td><select class="fmt-in" name="fmt_dc_location_a_{{ i }}" data-dc-loc>{{ svc_name_options(r.format.locations, '') }}</select></td>
-        <td><select class="fmt-in" name="fmt_dc_location_b_{{ i }}" data-dc-loc>{{ svc_name_options(r.format.locations, '') }}</select></td>
-        <td><input class="fmt-in" name="fmt_dc_bandwidth_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_dc_remarks_{{ i }}" type="text" maxlength="255"></td></tr>
-      </tbody>
-    </table>
-    <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_data_connectivity_{{ i }}" rows="2">{{ r.format.comments.data_connectivity }}</textarea></div>
-    <div class="fmt-sub"><span>OTHERS</span><button class="b sm" type="button" data-fmt-add>+ Add</button></div>
-    <table class="fmt-tbl">
-      <thead><tr><th style="width:36px"></th><th style="width:36px">SL</th><th>LOCATION NAME</th><th>SERVICE</th><th>DETAILS</th><th>REMARKS</th></tr></thead>
-      <tbody>
-      {% for o in r.format.others %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ loop.index }}</td>
-        <td><input class="fmt-in" name="fmt_oth_location_{{ i }}" type="text" maxlength="255" value="{{ o.location_name }}"></td>
-        <td><input class="fmt-in" name="fmt_oth_service_{{ i }}" type="text" maxlength="255" value="{{ o.service }}"></td>
-        <td><input class="fmt-in" name="fmt_oth_details_{{ i }}" type="text" maxlength="2000" value="{{ o.service_details }}"></td>
-        <td><input class="fmt-in" name="fmt_oth_remarks_{{ i }}" type="text" maxlength="255" value="{{ o.remarks }}"></td></tr>
-      {% endfor %}
-        <tr><td><button class="fmt-del" type="button" data-fmt-del title="Delete this row">&minus;</button></td><td data-sl>{{ r.format.others|length + 1 }}</td>
-        <td><input class="fmt-in" name="fmt_oth_location_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_oth_service_{{ i }}" type="text" maxlength="255"></td>
-        <td><input class="fmt-in" name="fmt_oth_details_{{ i }}" type="text" maxlength="2000"></td>
-        <td><input class="fmt-in" name="fmt_oth_remarks_{{ i }}" type="text" maxlength="255"></td></tr>
-      </tbody>
-    </table>
-    <div class="fmt-comment"><label>Technical details comment</label><textarea class="fmt-ta" name="fmt_comment_others_{{ i }}" rows="2">{{ r.format.comments.others }}</textarea></div>
-    {% if show_wo %}
-    <div class="fmt-bar">WORK ORDER</div>
+    {% if sec.comments and sec.comments.enabled %}<div class="fmt-comment"><label>{{ sec.comments.heading }} comment</label><textarea class="fmt-ta" name="fmt_comment_{{ sec.key }}_{{ i }}" rows="2">{{ r.format.comments[sec.key] or '' }}</textarea></div>{% endif %}
+    {% elif sec.kind == 'attachment' and show_wo %}
+    <div class="fmt-bar">{{ sec.heading|upper }}</div>
     <div class="fmt-wo"><label>Work order file</label><input type="file" name="work_order_file_{{ i }}">
       {% if r.work_order_file %}<span class="hint">Uploaded: {{ r.work_order_file_name or 'work order' }}</span>{% endif %}</div>
     {% endif %}
+    {% endfor %}
   </div>
 {% endmacro %}
 
